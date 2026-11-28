@@ -23,7 +23,7 @@ jobs:
 
       - name: Generar y enviar los 9 afiches de Gaceta Oficial al canal
         env:
-          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          BOT_TOKEN: ${{8733552499:AAHt-U4OjLBH4mSNU0E4CXEYpz4gnSbVYak}}
           CANAL_ID: "@resultadosagharoldjose"
           WORKER_API_URL: "https://api-resultados-harold.agharoldjose.workers.dev"
           TELEGRAM_PROXY_URL: "https://telegram-harold.criptoanubis.workers.dev"
