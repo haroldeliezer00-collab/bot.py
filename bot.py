@@ -64,7 +64,7 @@ URL_BCV = "https://www.bcv.org.ve/"
 STATE_FILE = "bot_state.json"
 DB_FILE = "bot_results.db"
 
-# Sesión HTTP optimizada para reuso de conexiones
+# Sesión HTTP optimizada para reuso de conexiones sin caché viejo
 http_session = requests.Session()
 http_session.headers.update({
     "User-Agent": (
@@ -73,6 +73,8 @@ http_session.headers.update({
     ),
     "Accept": "application/json, text/html, */*;q=0.8",
     "Accept-Language": "es-VE,es;q=0.9,en;q=0.8",
+    "Cache-Control": "no-cache, no-store, must-revalidate",
+    "Pragma": "no-cache",
 })
 
 # Control estricto anti-duplicados y memoria
@@ -189,8 +191,8 @@ def verificar_y_registrar_resultado(
       conn.close()
 
 
-def es_hora_actual_valida(hora_sorteo_str, tolerancia_minutos=55):
-  """Solo permite publicar resultados de la hora actual en Venezuela (evita resultados viejos tras reinicios)."""
+def es_hora_actual_valida(hora_sorteo_str, tolerancia_minutos=90):
+  """Permite publicar resultados de la hora actual y anterior reciente sin publicar sorteos viejos de la madrugada."""
   try:
     ahora = datetime.now()
     hora_limpia = re.sub(r"\s+", " ", hora_sorteo_str.strip().upper())
@@ -198,7 +200,7 @@ def es_hora_actual_valida(hora_sorteo_str, tolerancia_minutos=55):
         year=ahora.year, month=ahora.month, day=ahora.day
     )
     diferencia_minutos = (ahora - dt_sorteo).total_seconds() / 60.0
-    return -5 <= diferencia_minutos <= tolerancia_minutos
+    return -10 <= diferencia_minutos <= tolerancia_minutos
   except Exception:
     return False
 
@@ -484,7 +486,7 @@ def home():
       "📋 <a href='/pizarra'><b>Ver / Copiar Pizarra Consolidada Actualizada (WhatsApp)</b></a><br>"
       "👉 <a href='/test/pizarra'>Publicar Pizarra Consolidada Ahora en Telegram</a><br>"
       "🔍 <a href='/debug_db'>Ver nombres y horas exactas en Base de Datos</a><br>"
-      "🌐 <a href='/debug_web'><b>Diagnóstico API Resultados (Cloudflare Worker)</b></a><br><br>"
+      "🌐 <a href='/debug_web'><b>Diagnóstico API Resultados (Tiempo Real sin caché)</b></a><br><br>"
       "<b>Enlaces de prueba rápida (Test instantáneo):</b><br>"
       "👉 <a href='/test/madrugada'>Probar Saludo de Madrugada (6:30 AM)</a><br>"
       "👉 <a href='/test/piramide'>Probar Pirámide Numérica con Sumas por Fila (6:31 AM)</a><br>"
@@ -503,13 +505,18 @@ def home():
 
 @app.route("/debug_web")
 def debug_web():
-  """Diagnóstico directo de la API de resultados en Cloudflare Worker."""
+  """Diagnóstico directo sin caché de la API de resultados."""
   try:
-    r = http_session.get(f"{API_RESULTADOS_WORKER}/", timeout=10)
+    ts = int(time.time() * 1000)
+    r = http_session.get(
+        f"{API_RESULTADOS_WORKER}/?t={ts}&nocache=1",
+        headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
+        timeout=10,
+    )
     data = r.json()
     lots = data.get("loterias", [])
     resumen = []
-    for lot in lots[:12]:
+    for lot in lots[:15]:
       nom = lot.get("nombre", "")
       salidos = [
           f"{s.get('hora')}: {s.get('numero')}-{s.get('animal')}"
@@ -518,7 +525,7 @@ def debug_web():
       ]
       resumen.append(f"<li><b>{nom}</b>: {', '.join(salidos) if salidos else 'Sin resultados aún'}</li>")
     return (
-        f"<h3>Diagnóstico API Resultados ({API_RESULTADOS_WORKER})</h3>"
+        f"<h3>Diagnóstico API Resultados en Vivo (ts={ts})</h3>"
         f"<p><b>HTTP Status:</b> {r.status_code} | <b>Total Loterías:</b> {len(lots)}</p>"
         f"<ul>{''.join(resumen)}</ul>"
         "<a href='/'>Volver</a>"
@@ -1135,8 +1142,6 @@ def enviar_mensaje_cierre():
 # MÓDULO INDEPENDIENTE: PIZARRA CONSOLIDADA AUTOMÁTICA (MINUTO 10 Y MINUTO 50)
 # ==============================================================================
 
-# Lee directamente el nombre del animal/fruta de la web (sin depender del número)
-# y asigna el emoji exacto de la lista del usuario; si no existe emoji, usa 🐾.
 EMOJIS_ANIMAL_POR_NOMBRE = [
     ("PAVOREAL", "🦚"),
     ("COCODRILO", "🐊"),
@@ -1419,8 +1424,8 @@ ALIAS_LOTERIAS_PIZARRA = {
 }
 
 OFFSET_MINUTOS_PIZARRA = {
-    "MONJE": 5,    # Fila 08:00 -> busca 08:05 AM
-    "G.PLUS": -5,  # Fila 08:15 -> busca 08:10 AM
+    "MONJE": 5,
+    "G.PLUS": -5,
 }
 
 
@@ -1790,10 +1795,10 @@ def _publicar_sorteo_si_corresponde(
   )
 
   if not es_nuevo:
-    return
+    return False
 
-  if not es_hora_actual_valida(hora, tolerancia_minutos=55):
-    return
+  if not es_hora_actual_valida(hora, tolerancia_minutos=90):
+    return False
 
   markup_wa = InlineKeyboardMarkup()
   markup_wa.add(
@@ -1822,7 +1827,7 @@ def _publicar_sorteo_si_corresponde(
         f"[RESULT ERROR] Falló envío a Telegram: {nombre_loteria} | {hora}"
     )
 
-  time.sleep(0.8)
+  time.sleep(0.5)
 
   num_match = re.search(r"^(\d{1,2})", resultado_final)
   if num_match and regalos_hoy:
@@ -1844,18 +1849,28 @@ def _publicar_sorteo_si_corresponde(
               "[RESULT SENT] Mensaje de acierto enviado a Telegram:"
               f" {nombre_loteria} | {hora}"
           )
-        time.sleep(0.8)
+        time.sleep(0.5)
         break
+  return True
 
 
 def verificar_resultados():
   global primera_ejecucion
   fecha_actual_str = datetime.now().strftime("%Y-%m-%d")
   agencia_nombre = "AGENCIA HAROLD JOSÉ"
+  nuevos_publicados = 0
 
-  # 1. FUENTE PRINCIPAL: Cloudflare Worker JSON de Agencia Harold José (39 loterías)
+  # 1. FUENTE PRINCIPAL CON ANTI-CACHÉ EN TIEMPO REAL
   try:
-    resp_api = http_session.get(f"{API_RESULTADOS_WORKER}/", timeout=10)
+    ts_ahora = int(time.time() * 1000)
+    resp_api = http_session.get(
+        f"{API_RESULTADOS_WORKER}/?t={ts_ahora}&nocache=1",
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+        },
+        timeout=10,
+    )
     if resp_api.status_code == 200:
       data_json = resp_api.json()
       loterias_list = data_json.get("loterias", [])
@@ -1877,6 +1892,107 @@ def verificar_resultados():
             ):
               continue
             resultado_final = f"{numero} - {animal}"
+            if _publicar_sorteo_si_corresponde(
+                fecha_actual_str,
+                agencia_nombre,
+                nombre_loteria,
+                hora,
+                resultado_final,
+            ):
+              nuevos_publicados += 1
+
+        if primera_ejecucion:
+          primera_ejecucion = False
+          guardar_estado_disco()
+  except Exception as e_api:
+    logging.warning(f"⚠️ Nota consultando Worker API de resultados: {e_api}")
+
+  # 2. RESPALDO PARALELO DIRECTO A WINBIG SI EL WORKER AÚN TIENE CACHÉ VIEJO
+  if nuevos_publicados == 0:
+    try:
+      respuesta = http_session.get(
+          f"{URL_LOTERIA}?t={int(time.time())}", timeout=8
+      )
+      if respuesta.status_code == 200:
+        soup = BeautifulSoup(respuesta.text, "html.parser")
+        tarjetas = soup.find_all(
+            ["div", "article", "section"],
+            class_=re.compile(r"card|box|item|lotto|result", re.IGNORECASE),
+        )
+        if not tarjetas:
+          tarjetas = soup.find_all(["div", "section"])
+
+        procesados_en_esta_corrida = set()
+
+        for tarjeta in tarjetas:
+          texto_completo_tarjeta = tarjeta.get_text(" ", strip=True).upper()
+          if (
+              "RESULTADOS DE HOY" in texto_completo_tarjeta
+              or "ÚLTIMOS SALIDOS" in texto_completo_tarjeta
+              or "ULTIMOS SALIDOS" in texto_completo_tarjeta
+          ):
+            continue
+
+          nombre_loteria = ""
+          posibles_titulos = tarjeta.find_all(
+              ["h1", "h2", "h3", "h4", "h5", "span", "div", "strong", "b"],
+              class_=re.compile(r"title|header|name|lotto|text", re.IGNORECASE),
+          )
+
+          for pt in posibles_titulos:
+            t_text = limpiar_texto(pt.get_text(" ", strip=True)).upper()
+            if (
+                t_text
+                and len(t_text) > 2
+                and any(c.isalpha() for c in t_text)
+                and not re.search(r"\d{1,2}:\d{2}", t_text)
+                and "PENDIENTE" not in t_text
+                and "RESULTADOS" not in t_text
+                and "WINBIG" not in t_text
+                and "HOY" not in t_text
+            ):
+              nombre_loteria = t_text
+              break
+
+          if not nombre_loteria or len(nombre_loteria) > 40:
+            continue
+
+          nombre_loteria = limpiar_texto(
+              re.sub(r"^[^a-zA-ZáéíóúÁÉÍÓÚñÑ0-9]+", "", nombre_loteria)
+          ).upper()
+          if not nombre_loteria:
+            continue
+
+          slots_sorteo = tarjeta.find_all(
+              ["div", "li", "span", "tr"],
+              class_=re.compile(r"item|slot|draw|row|col", re.IGNORECASE),
+          )
+          if not slots_sorteo:
+            slots_sorteo = [tarjeta]
+
+          for slot in slots_sorteo:
+            texto_slot = limpiar_texto(slot.get_text(" ", strip=True)).upper()
+            if "PENDIENTE" in texto_slot:
+              continue
+
+            match_h = re.search(r"(\d{1,2}:\d{2}\s*(?:AM|PM))", texto_slot)
+            if not match_h:
+              continue
+            hora = limpiar_texto(match_h.group(1)).upper()
+
+            match_res = re.search(
+                r"(\d{1,2}\s-\s[A-ZÁÉÍÓÚÑa-zñáéíóú]+(?:\s+[A-ZÁÉÍÓÚÑa-zñáéíóú]+)?)",
+                texto_slot,
+            )
+            if not match_res:
+              continue
+
+            resultado_final = limpiar_texto(match_res.group(1)).upper()
+            clave_slot = (normalizar_nombre(nombre_loteria), hora)
+            if clave_slot in procesados_en_esta_corrida:
+              continue
+            procesados_en_esta_corrida.add(clave_slot)
+
             _publicar_sorteo_si_corresponde(
                 fecha_actual_str,
                 agencia_nombre,
@@ -1884,110 +2000,8 @@ def verificar_resultados():
                 hora,
                 resultado_final,
             )
-
-        if primera_ejecucion:
-          primera_ejecucion = False
-          guardar_estado_disco()
-        return
-  except Exception as e_api:
-    logging.warning(f"⚠️ Nota consultando Worker API de resultados: {e_api}")
-
-  # 2. RESPALDO SECUNDARIO: HTML directo de Winbig
-  try:
-    respuesta = http_session.get(URL_LOTERIA, timeout=8)
-    if respuesta.status_code != 200:
-      return
-
-    soup = BeautifulSoup(respuesta.text, "html.parser")
-    tarjetas = soup.find_all(
-        ["div", "article", "section"],
-        class_=re.compile(r"card|box|item|lotto|result", re.IGNORECASE),
-    )
-    if not tarjetas:
-      tarjetas = soup.find_all(["div", "section"])
-
-    procesados_en_esta_corrida = set()
-
-    for tarjeta in tarjetas:
-      texto_completo_tarjeta = tarjeta.get_text(" ", strip=True).upper()
-      if (
-          "RESULTADOS DE HOY" in texto_completo_tarjeta
-          or "ÚLTIMOS SALIDOS" in texto_completo_tarjeta
-          or "ULTIMOS SALIDOS" in texto_completo_tarjeta
-      ):
-        continue
-
-      nombre_loteria = ""
-      posibles_titulos = tarjeta.find_all(
-          ["h1", "h2", "h3", "h4", "h5", "span", "div", "strong", "b"],
-          class_=re.compile(r"title|header|name|lotto|text", re.IGNORECASE),
-      )
-
-      for pt in posibles_titulos:
-        t_text = limpiar_texto(pt.get_text(" ", strip=True)).upper()
-        if (
-            t_text
-            and len(t_text) > 2
-            and any(c.isalpha() for c in t_text)
-            and not re.search(r"\d{1,2}:\d{2}", t_text)
-            and "PENDIENTE" not in t_text
-            and "RESULTADOS" not in t_text
-            and "WINBIG" not in t_text
-            and "HOY" not in t_text
-        ):
-          nombre_loteria = t_text
-          break
-
-      if not nombre_loteria or len(nombre_loteria) > 40:
-        continue
-
-      nombre_loteria = limpiar_texto(
-          re.sub(r"^[^a-zA-ZáéíóúÁÉÍÓÚñÑ0-9]+", "", nombre_loteria)
-      ).upper()
-      if not nombre_loteria:
-        continue
-
-      slots_sorteo = tarjeta.find_all(
-          ["div", "li", "span", "tr"],
-          class_=re.compile(r"item|slot|draw|row|col", re.IGNORECASE),
-      )
-      if not slots_sorteo:
-        slots_sorteo = [tarjeta]
-
-      for slot in slots_sorteo:
-        texto_slot = limpiar_texto(slot.get_text(" ", strip=True)).upper()
-        if "PENDIENTE" in texto_slot:
-          continue
-
-        match_h = re.search(r"(\d{1,2}:\d{2}\s*(?:AM|PM))", texto_slot)
-        if not match_h:
-          continue
-        hora = limpiar_texto(match_h.group(1)).upper()
-
-        match_res = re.search(
-            r"(\d{1,2}\s-\s[A-ZÁÉÍÓÚÑa-zñáéíóú]+(?:\s+[A-ZÁÉÍÓÚÑa-zñáéíóú]+)?)",
-            texto_slot,
-        )
-        if not match_res:
-          continue
-
-        resultado_final = limpiar_texto(match_res.group(1)).upper()
-        clave_slot = (normalizar_nombre(nombre_loteria), hora)
-        if clave_slot in procesados_en_esta_corrida:
-          continue
-        procesados_en_esta_corrida.add(clave_slot)
-
-        _publicar_sorteo_si_corresponde(
-            fecha_actual_str,
-            agencia_nombre,
-            nombre_loteria,
-            hora,
-            resultado_final,
-        )
-
-  except Exception as e:
-    logging.error(f"⚠️ Error detallado en verificación de resultados: {e}")
-    traceback.print_exc()
+    except Exception:
+      pass
 
 
 def enviar_respuesta_privada(chat_id, text):
@@ -2128,7 +2142,7 @@ def iniciar_scheduler():
   scheduler.add_job(
       verificar_resultados,
       "interval",
-      seconds=30,
+      seconds=25,
       max_instances=1,
       misfire_grace_time=60,
       coalesce=True,
