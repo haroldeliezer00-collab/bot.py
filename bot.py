@@ -65,12 +65,20 @@ DB_FILE = "bot_results.db"
 
 # Sesión HTTP optimizada para reuso de conexiones
 http_session = requests.Session()
-http_session.headers.update(
-    {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0"}
-)
+http_session.headers.update({
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        " (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    ),
+    "Accept": (
+        "text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8"
+    ),
+    "Accept-Language": "es-VE,es;q=0.9,en;q=0.8",
+    "Referer": "https://lotery.winbigvzla.com/",
+})
 
 # Control estricto anti-duplicados y memoria
-primera_ejecucion = True
+primera_ejecucion = False
 ultima_hora_polla = None
 servicios_iniciados = False
 
@@ -183,7 +191,7 @@ def verificar_y_registrar_resultado(
       conn.close()
 
 
-def es_hora_actual_valida(hora_sorteo_str, tolerancia_minutos=45):
+def es_hora_actual_valida(hora_sorteo_str, tolerancia_minutos=55):
   """Solo permite publicar resultados de la hora actual en Venezuela (evita resultados viejos tras reinicios)."""
   try:
     ahora = datetime.now()
@@ -274,7 +282,7 @@ def cargar_estado_disco():
 
         hoy_str = datetime.now().strftime("%Y-%m-%d")
         if data.get("fecha") == hoy_str:
-          primera_ejecucion = data.get("primera_ejecucion", False)
+          primera_ejecucion = False
           if data.get("ultima_polla_hora"):
             h_data = data.get("ultima_polla_hora")
             ultima_hora_polla = (
@@ -289,7 +297,7 @@ def cargar_estado_disco():
           return
     except Exception:
       pass
-  primera_ejecucion = True
+  primera_ejecucion = False
   ultima_hora_polla = None
   regalos_hoy = []
 
@@ -477,7 +485,8 @@ def home():
       "<b>Pizarra Consolidada (Minuto 10 y Minuto 50):</b><br>"
       "📋 <a href='/pizarra'><b>Ver / Copiar Pizarra Consolidada Actualizada (WhatsApp)</b></a><br>"
       "👉 <a href='/test/pizarra'>Publicar Pizarra Consolidada Ahora en Telegram</a><br>"
-      "🔍 <a href='/debug_db'>Ver nombres y horas exactas en Base de Datos</a><br><br>"
+      "🔍 <a href='/debug_db'>Ver nombres y horas exactas en Base de Datos</a><br>"
+      "🌐 <a href='/debug_web'><b>Diagnóstico de Página Winbig (Ver qué devuelve la web)</b></a><br><br>"
       "<b>Enlaces de prueba rápida (Test instantáneo):</b><br>"
       "👉 <a href='/test/madrugada'>Probar Saludo de Madrugada (6:30 AM)</a><br>"
       "👉 <a href='/test/piramide'>Probar Pirámide Numérica con Sumas por Fila (6:31 AM)</a><br>"
@@ -492,6 +501,41 @@ def home():
       "👉 <a href='/test/resultados'>Forzar Revisión de Resultados Individuales</a><br>"
       "👉 <a href='/test/cierre'>Probar Mensaje de Cierre (9:10 PM)</a>"
   )
+
+
+@app.route("/debug_web")
+def debug_web():
+  """Diagnóstico directo para ver qué recibe el servidor desde Winbig."""
+  try:
+    r = http_session.get(URL_LOTERIA, timeout=12)
+    html_raw = r.text
+    soup = BeautifulSoup(html_raw, "html.parser")
+    scripts = [
+        s.get("src") or s.get_text(strip=True)[:180]
+        for s in soup.find_all("script")
+    ]
+    tarjetas = soup.find_all(
+        ["div", "article", "section"],
+        class_=re.compile(r"card|box|item|lotto|result", re.IGNORECASE),
+    )
+    texto_visible = limpiar_texto(soup.get_text(" ", strip=True))[:1500]
+    scripts_html = "".join(
+        f"<li><code>{re.sub(r'[<>]', '', str(sc))}</code></li>"
+        for sc in scripts[:12]
+    )
+    return (
+        f"<h3>Diagnóstico Winbig ({URL_LOTERIA})</h3>"
+        f"<p><b>HTTP Status:</b> {r.status_code} | <b>Tamaño HTML:</b> {len(html_raw)} bytes | "
+        f"<b>Tarjetas detectadas:</b> {len(tarjetas)}</p>"
+        f"<h4>Texto visible recibido:</h4>"
+        f"<textarea rows='6' style='width:100%;font-family:monospace;'>{texto_visible}</textarea>"
+        f"<h4>Scripts en la página:</h4><ul>{scripts_html}</ul>"
+        f"<h4>HTML Crudo (primeros 2500 caracteres):</h4>"
+        f"<textarea rows='10' style='width:100%;font-family:monospace;'>{html_raw[:2500]}</textarea>"
+        "<br><a href='/'>Volver</a>"
+    )
+  except Exception as e:
+    return f"Error conectando a Winbig: {e} <br><a href='/'>Volver</a>"
 
 
 @app.route("/debug_db")
@@ -825,7 +869,7 @@ def enviar_telegram_foto_con_botones(photo_id, caption, reply_markup_dict=None):
 
 def limpiar_memoria_diaria():
   global primera_ejecucion, taquilla_activa_hoy, imagen_taquilla_file_id, ultima_hora_polla, regalos_hoy
-  primera_ejecucion = True
+  primera_ejecucion = False
   taquilla_activa_hoy = False
   imagen_taquilla_file_id = None
   ultima_hora_polla = None
@@ -1847,10 +1891,10 @@ def verificar_resultados():
             resultado_final,
         )
 
-        if primera_ejecucion or not es_nuevo:
+        if not es_nuevo:
           continue
 
-        if not es_hora_actual_valida(hora, tolerancia_minutos=45):
+        if not es_hora_actual_valida(hora, tolerancia_minutos=55):
           continue
 
         markup_wa = InlineKeyboardMarkup()
@@ -2053,7 +2097,12 @@ def iniciar_scheduler():
   )
   scheduler.add_job(enviar_mensaje_cierre, "cron", hour=21, minute=10)
   scheduler.add_job(
-      verificar_resultados, "interval", seconds=30, max_instances=1
+      verificar_resultados,
+      "interval",
+      seconds=30,
+      max_instances=1,
+      misfire_grace_time=60,
+      coalesce=True,
   )
 
   scheduler.start()
