@@ -64,7 +64,7 @@ URL_BCV = "https://www.bcv.org.ve/"
 STATE_FILE = "bot_state.json"
 DB_FILE = "bot_results.db"
 
-# Sesión HTTP idéntica a un navegador limpio para evitar 503 en Cloudflare Worker
+# Sesión HTTP idéntica a un navegador limpio
 http_session = requests.Session()
 http_session.headers.update({
     "User-Agent": (
@@ -1924,7 +1924,7 @@ def verificar_resultados():
   fecha_actual_str = datetime.now().strftime("%Y-%m-%d")
   agencia_nombre = "AGENCIA HAROLD JOSÉ"
 
-  # 1. FUENTE PRINCIPAL: Endpoint limpio del Worker (sin ?t=... que provoca 503)
+  # 1. FUENTE PRINCIPAL: Endpoint limpio del Worker con respaldo en caché
   status_code, data_json = _consultar_worker_limpio()
   if status_code == 200 and isinstance(data_json, dict):
     loterias_list = data_json.get("loterias", [])
@@ -1935,7 +1935,7 @@ def verificar_resultados():
         guardar_estado_disco()
       return
 
-  # 2. RESPALDO SECUNDARIO SI EL WORKER RESPONDE 503
+  # 2. RESPALDO SECUNDARIO DIRECTO A WINBIG
   try:
     respuesta = http_session.get(URL_LOTERIA, timeout=8)
     if respuesta.status_code == 200:
