@@ -58,6 +58,7 @@ ENLACE_POLLAS = "https://t.me/pollasydupletas"
 bot = telebot.TeleBot(TOKEN, threaded=False)
 scheduler = BackgroundScheduler(timezone="America/Caracas")
 
+API_RESULTADOS_WORKER = "https://api-resultados-harold.agharoldjose.workers.dev"
 URL_LOTERIA = "https://lotery.winbigvzla.com/resultados"
 URL_BCV = "https://www.bcv.org.ve/"
 STATE_FILE = "bot_state.json"
@@ -70,11 +71,8 @@ http_session.headers.update({
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
         " (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     ),
-    "Accept": (
-        "text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8"
-    ),
+    "Accept": "application/json, text/html, */*;q=0.8",
     "Accept-Language": "es-VE,es;q=0.9,en;q=0.8",
-    "Referer": "https://lotery.winbigvzla.com/",
 })
 
 # Control estricto anti-duplicados y memoria
@@ -486,7 +484,7 @@ def home():
       "📋 <a href='/pizarra'><b>Ver / Copiar Pizarra Consolidada Actualizada (WhatsApp)</b></a><br>"
       "👉 <a href='/test/pizarra'>Publicar Pizarra Consolidada Ahora en Telegram</a><br>"
       "🔍 <a href='/debug_db'>Ver nombres y horas exactas en Base de Datos</a><br>"
-      "🌐 <a href='/debug_web'><b>Diagnóstico de Página Winbig (Ver qué devuelve la web)</b></a><br><br>"
+      "🌐 <a href='/debug_web'><b>Diagnóstico API Resultados (Cloudflare Worker)</b></a><br><br>"
       "<b>Enlaces de prueba rápida (Test instantáneo):</b><br>"
       "👉 <a href='/test/madrugada'>Probar Saludo de Madrugada (6:30 AM)</a><br>"
       "👉 <a href='/test/piramide'>Probar Pirámide Numérica con Sumas por Fila (6:31 AM)</a><br>"
@@ -505,37 +503,28 @@ def home():
 
 @app.route("/debug_web")
 def debug_web():
-  """Diagnóstico directo para ver qué recibe el servidor desde Winbig."""
+  """Diagnóstico directo de la API de resultados en Cloudflare Worker."""
   try:
-    r = http_session.get(URL_LOTERIA, timeout=12)
-    html_raw = r.text
-    soup = BeautifulSoup(html_raw, "html.parser")
-    scripts = [
-        s.get("src") or s.get_text(strip=True)[:180]
-        for s in soup.find_all("script")
-    ]
-    tarjetas = soup.find_all(
-        ["div", "article", "section"],
-        class_=re.compile(r"card|box|item|lotto|result", re.IGNORECASE),
-    )
-    texto_visible = limpiar_texto(soup.get_text(" ", strip=True))[:1500]
-    scripts_html = "".join(
-        f"<li><code>{re.sub(r'[<>]', '', str(sc))}</code></li>"
-        for sc in scripts[:12]
-    )
+    r = http_session.get(f"{API_RESULTADOS_WORKER}/", timeout=10)
+    data = r.json()
+    lots = data.get("loterias", [])
+    resumen = []
+    for lot in lots[:12]:
+      nom = lot.get("nombre", "")
+      salidos = [
+          f"{s.get('hora')}: {s.get('numero')}-{s.get('animal')}"
+          for s in lot.get("sorteos", [])
+          if s.get("animal") and s.get("animal") != "PENDIENTE" and s.get("numero") != "--"
+      ]
+      resumen.append(f"<li><b>{nom}</b>: {', '.join(salidos) if salidos else 'Sin resultados aún'}</li>")
     return (
-        f"<h3>Diagnóstico Winbig ({URL_LOTERIA})</h3>"
-        f"<p><b>HTTP Status:</b> {r.status_code} | <b>Tamaño HTML:</b> {len(html_raw)} bytes | "
-        f"<b>Tarjetas detectadas:</b> {len(tarjetas)}</p>"
-        f"<h4>Texto visible recibido:</h4>"
-        f"<textarea rows='6' style='width:100%;font-family:monospace;'>{texto_visible}</textarea>"
-        f"<h4>Scripts en la página:</h4><ul>{scripts_html}</ul>"
-        f"<h4>HTML Crudo (primeros 2500 caracteres):</h4>"
-        f"<textarea rows='10' style='width:100%;font-family:monospace;'>{html_raw[:2500]}</textarea>"
-        "<br><a href='/'>Volver</a>"
+        f"<h3>Diagnóstico API Resultados ({API_RESULTADOS_WORKER})</h3>"
+        f"<p><b>HTTP Status:</b> {r.status_code} | <b>Total Loterías:</b> {len(lots)}</p>"
+        f"<ul>{''.join(resumen)}</ul>"
+        "<a href='/'>Volver</a>"
     )
   except Exception as e:
-    return f"Error conectando a Winbig: {e} <br><a href='/'>Volver</a>"
+    return f"Error conectando al Worker de resultados: {e} <br><a href='/'>Volver</a>"
 
 
 @app.route("/debug_db")
@@ -1788,19 +1777,128 @@ def publicar_pizarra_consolidada():
     logging.error(f"⚠️ Error publicando pizarra consolidada: {e}")
 
 
-def verificar_resultados():
-  global primera_ejecucion, regalos_hoy
-  try:
-    respuesta = http_session.get(URL_LOTERIA, timeout=12)
-    if respuesta.status_code != 200:
-      logging.warning(
-          "⚠️ Error al conectar con la web de lotería:"
-          f" {respuesta.status_code}"
+def _publicar_sorteo_si_corresponde(
+    fecha_actual_str, agencia_nombre, nombre_loteria, hora, resultado_final
+):
+  global regalos_hoy
+  es_nuevo = verificar_y_registrar_resultado(
+      fecha_actual_str,
+      agencia_nombre,
+      nombre_loteria,
+      hora,
+      resultado_final,
+  )
+
+  if not es_nuevo:
+    return
+
+  if not es_hora_actual_valida(hora, tolerancia_minutos=55):
+    return
+
+  markup_wa = InlineKeyboardMarkup()
+  markup_wa.add(
+      InlineKeyboardButton(
+          "📲 ESCRIBENOS AL WHATSAPP", url="https://wa.me/584124489363"
       )
+  )
+  markup_dict = markup_wa.to_dict()
+
+  mensaje_res = (
+      "🎯 AGENCIA HAROLD JOSÉ 🎯\n"
+      "•••••••••••••••••••••••••••••••••••\n"
+      f"🎰 {nombre_loteria}\n"
+      f"🕒 {hora}  {resultado_final}\n"
+      "•••••••••••••••••••••••••••••••••••\n"
+      "📲 WHATSAPP: 04124489363"
+  )
+  enviado = enviar_telegram_con_botones(mensaje_res, markup_dict)
+  if enviado:
+    logging.info(
+        f"[RESULT SENT] Resultado enviado a Telegram: {nombre_loteria} |"
+        f" {hora} | {resultado_final}"
+    )
+  else:
+    logging.error(
+        f"[RESULT ERROR] Falló envío a Telegram: {nombre_loteria} | {hora}"
+    )
+
+  time.sleep(0.8)
+
+  num_match = re.search(r"^(\d{1,2})", resultado_final)
+  if num_match and regalos_hoy:
+    num_limpio = num_match.group(1)
+    for r_num, r_animal in regalos_hoy:
+      if (
+          num_limpio.lstrip("0") == r_num.lstrip("0")
+          or num_limpio == r_num
+      ):
+        mensaje_acierto = (
+            "🎉🎉 ¡ACERTAMOS! 🎉🎉\n\n✅ 🎁 Regalo del Día\n\n"
+            f"🎯 {resultado_final}\n"
+            f"🎲 🎰 {nombre_loteria}\n"
+            f"🕒 {hora}\n\n📲 WHATSAPP: 04124489363\n\n🍀 ¡Felicidades"
+            " a todos los que confiaron en Agencia Harold José!"
+        )
+        if enviar_telegram_con_botones(mensaje_acierto, markup_dict):
+          logging.info(
+              "[RESULT SENT] Mensaje de acierto enviado a Telegram:"
+              f" {nombre_loteria} | {hora}"
+          )
+        time.sleep(0.8)
+        break
+
+
+def verificar_resultados():
+  global primera_ejecucion
+  fecha_actual_str = datetime.now().strftime("%Y-%m-%d")
+  agencia_nombre = "AGENCIA HAROLD JOSÉ"
+
+  # 1. FUENTE PRINCIPAL: Cloudflare Worker JSON de Agencia Harold José (39 loterías)
+  try:
+    resp_api = http_session.get(f"{API_RESULTADOS_WORKER}/", timeout=10)
+    if resp_api.status_code == 200:
+      data_json = resp_api.json()
+      loterias_list = data_json.get("loterias", [])
+      if data_json.get("ok") and isinstance(loterias_list, list) and loterias_list:
+        for lot in loterias_list:
+          nombre_loteria = limpiar_texto(str(lot.get("nombre", ""))).upper()
+          if not nombre_loteria:
+            continue
+          for s in lot.get("sorteos", []):
+            animal = limpiar_texto(str(s.get("animal", ""))).upper()
+            numero = limpiar_texto(str(s.get("numero", ""))).upper()
+            hora = limpiar_texto(str(s.get("hora", ""))).upper()
+            if (
+                not animal
+                or animal == "PENDIENTE"
+                or not numero
+                or numero == "--"
+                or not hora
+            ):
+              continue
+            resultado_final = f"{numero} - {animal}"
+            _publicar_sorteo_si_corresponde(
+                fecha_actual_str,
+                agencia_nombre,
+                nombre_loteria,
+                hora,
+                resultado_final,
+            )
+
+        if primera_ejecucion:
+          primera_ejecucion = False
+          guardar_estado_disco()
+        return
+  except Exception as e_api:
+    logging.warning(f"⚠️ Nota consultando Worker API de resultados: {e_api}")
+
+  # 2. RESPALDO SECUNDARIO: HTML directo de Winbig
+  try:
+    respuesta = http_session.get(URL_LOTERIA, timeout=8)
+    if respuesta.status_code != 200:
       return
 
     soup = BeautifulSoup(respuesta.text, "html.parser")
-
     tarjetas = soup.find_all(
         ["div", "article", "section"],
         class_=re.compile(r"card|box|item|lotto|result", re.IGNORECASE),
@@ -1808,13 +1906,10 @@ def verificar_resultados():
     if not tarjetas:
       tarjetas = soup.find_all(["div", "section"])
 
-    fecha_actual_str = datetime.now().strftime("%Y-%m-%d")
-    agencia_nombre = "AGENCIA HAROLD JOSÉ"
     procesados_en_esta_corrida = set()
 
     for tarjeta in tarjetas:
       texto_completo_tarjeta = tarjeta.get_text(" ", strip=True).upper()
-
       if (
           "RESULTADOS DE HOY" in texto_completo_tarjeta
           or "ÚLTIMOS SALIDOS" in texto_completo_tarjeta
@@ -1877,84 +1972,18 @@ def verificar_resultados():
           continue
 
         resultado_final = limpiar_texto(match_res.group(1)).upper()
-
         clave_slot = (normalizar_nombre(nombre_loteria), hora)
         if clave_slot in procesados_en_esta_corrida:
           continue
         procesados_en_esta_corrida.add(clave_slot)
 
-        es_nuevo = verificar_y_registrar_resultado(
+        _publicar_sorteo_si_corresponde(
             fecha_actual_str,
             agencia_nombre,
             nombre_loteria,
             hora,
             resultado_final,
         )
-
-        if not es_nuevo:
-          continue
-
-        if not es_hora_actual_valida(hora, tolerancia_minutos=55):
-          continue
-
-        markup_wa = InlineKeyboardMarkup()
-        markup_wa.add(
-            InlineKeyboardButton(
-                "📲 ESCRIBENOS AL WHATSAPP", url="https://wa.me/584124489363"
-            )
-        )
-        markup_dict = markup_wa.to_dict()
-
-        mensaje_res = (
-            "🎯 AGENCIA HAROLD JOSÉ 🎯\n"
-            "•••••••••••••••••••••••••••••••••••\n"
-            f"🎰 {nombre_loteria}\n"
-            f"🕒 {hora}  {resultado_final}\n"
-            "•••••••••••••••••••••••••••••••••••\n"
-            "📲 WHATSAPP: 04124489363"
-        )
-        enviado = enviar_telegram_con_botones(mensaje_res, markup_dict)
-        if enviado:
-          logging.info(
-              f"[RESULT SENT] Resultado enviado a Telegram: {nombre_loteria} |"
-              f" {hora} | {resultado_final}"
-          )
-        else:
-          logging.error(
-              f"[RESULT ERROR] Falló envío a Telegram: {nombre_loteria} | {hora}"
-          )
-
-        time.sleep(1)
-
-        num_match = re.search(r"^(\d{1,2})", resultado_final)
-        if num_match and regalos_hoy:
-          num_limpio = num_match.group(1)
-          for r_num, r_animal in regalos_hoy:
-            if (
-                num_limpio.lstrip("0") == r_num.lstrip("0")
-                or num_limpio == r_num
-            ):
-              mensaje_acierto = (
-                  "🎉🎉 ¡ACERTAMOS! 🎉🎉\n\n✅ 🎁 Regalo del Día\n\n"
-                  f"🎯 {resultado_final}\n"
-                  f"🎲 🎰 {nombre_loteria}\n"
-                  f"🕒 {hora}\n\n📲 WHATSAPP: 04124489363\n\n🍀 ¡Felicidades"
-                  " a todos los que confiaron en Agencia Harold José!"
-              )
-              if enviar_telegram_con_botones(mensaje_acierto, markup_dict):
-                logging.info(
-                    "[RESULT SENT] Mensaje de acierto enviado a Telegram:"
-                    f" {nombre_loteria} | {hora}"
-                )
-              time.sleep(1)
-              break
-
-    if primera_ejecucion:
-      primera_ejecucion = False
-      guardar_estado_disco()
-      logging.info(
-          "✅ Sincronización inicial completada con base de datos SQLite."
-      )
 
   except Exception as e:
     logging.error(f"⚠️ Error detallado en verificación de resultados: {e}")
