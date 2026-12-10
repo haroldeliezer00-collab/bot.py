@@ -11,7 +11,7 @@ import time
 import traceback
 from apscheduler.schedulers.background import BackgroundScheduler
 from bs4 import BeautifulSoup
-from flask import Flask, request
+from flask import Flask, jsonify, request
 import requests
 import urllib3.util.connection as urllib3_cn
 
@@ -64,17 +64,17 @@ URL_BCV = "https://www.bcv.org.ve/"
 STATE_FILE = "bot_state.json"
 DB_FILE = "bot_results.db"
 
-# Sesión HTTP optimizada para reuso de conexiones sin caché viejo
+# Sesión HTTP idéntica a un navegador limpio para evitar 503 en Cloudflare Worker
 http_session = requests.Session()
 http_session.headers.update({
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
         " (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     ),
-    "Accept": "application/json, text/html, */*;q=0.8",
+    "Accept": "application/json, text/plain, */*",
     "Accept-Language": "es-VE,es;q=0.9,en;q=0.8",
-    "Cache-Control": "no-cache, no-store, must-revalidate",
-    "Pragma": "no-cache",
+    "Origin": "https://haroldeliezer00-collab.github.io",
+    "Referer": "https://haroldeliezer00-collab.github.io/",
 })
 
 # Control estricto anti-duplicados y memoria
@@ -444,6 +444,14 @@ HEADER_RESULTADOS = (
 app = Flask("")
 
 
+@app.after_request
+def agregar_cors(response):
+  response.headers["Access-Control-Allow-Origin"] = "*"
+  response.headers["Access-Control-Allow-Headers"] = "Content-Type"
+  response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+  return response
+
+
 def probar_conexion_telegram():
   try:
     r = http_session.get(
@@ -486,7 +494,7 @@ def home():
       "📋 <a href='/pizarra'><b>Ver / Copiar Pizarra Consolidada Actualizada (WhatsApp)</b></a><br>"
       "👉 <a href='/test/pizarra'>Publicar Pizarra Consolidada Ahora en Telegram</a><br>"
       "🔍 <a href='/debug_db'>Ver nombres y horas exactas en Base de Datos</a><br>"
-      "🌐 <a href='/debug_web'><b>Diagnóstico API Resultados (Tiempo Real sin caché)</b></a><br><br>"
+      "🌐 <a href='/debug_web'><b>Diagnóstico API Resultados (Endpoint Limpio)</b></a><br><br>"
       "<b>Enlaces de prueba rápida (Test instantáneo):</b><br>"
       "👉 <a href='/test/madrugada'>Probar Saludo de Madrugada (6:30 AM)</a><br>"
       "👉 <a href='/test/piramide'>Probar Pirámide Numérica con Sumas por Fila (6:31 AM)</a><br>"
@@ -503,35 +511,60 @@ def home():
   )
 
 
+def _consultar_worker_limpio():
+  """Consulta el endpoint limpio del Cloudflare Worker igual que el navegador."""
+  for intento in range(2):
+    try:
+      r = http_session.get(f"{API_RESULTADOS_WORKER}/", timeout=12)
+      if r.status_code == 200:
+        return r.status_code, r.json()
+      logging.warning(f"⚠️ Worker devolvió HTTP {r.status_code} (intento {intento+1}/2)")
+    except Exception as e:
+      logging.warning(f"⚠️ Error consultando Worker (intento {intento+1}/2): {e}")
+    time.sleep(2)
+  return 503, {}
+
+
+@app.route("/push_resultados", methods=["POST", "OPTIONS"])
+def push_resultados():
+  """Puente directo desde la App Web del cliente/taquilla hacia el bot de Telegram."""
+  if request.method == "OPTIONS":
+    return jsonify({"ok": True})
+  try:
+    payload = request.get_json(silent=True) or {}
+    loterias_list = payload.get("loterias", [])
+    if not isinstance(loterias_list, list) or not loterias_list:
+      return jsonify({"ok": False, "error": "Sin loterías"}), 400
+    Thread(
+        target=_procesar_lista_loterias_json,
+        args=(loterias_list,),
+        daemon=True,
+    ).start()
+    return jsonify({"ok": True, "recibidas": len(loterias_list)})
+  except Exception as e:
+    return jsonify({"ok": False, "error": str(e)}), 500
+
+
 @app.route("/debug_web")
 def debug_web():
-  """Diagnóstico directo sin caché de la API de resultados."""
-  try:
-    ts = int(time.time() * 1000)
-    r = http_session.get(
-        f"{API_RESULTADOS_WORKER}/?t={ts}&nocache=1",
-        headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
-        timeout=10,
-    )
-    data = r.json()
-    lots = data.get("loterias", [])
-    resumen = []
-    for lot in lots[:15]:
-      nom = lot.get("nombre", "")
-      salidos = [
-          f"{s.get('hora')}: {s.get('numero')}-{s.get('animal')}"
-          for s in lot.get("sorteos", [])
-          if s.get("animal") and s.get("animal") != "PENDIENTE" and s.get("numero") != "--"
-      ]
-      resumen.append(f"<li><b>{nom}</b>: {', '.join(salidos) if salidos else 'Sin resultados aún'}</li>")
-    return (
-        f"<h3>Diagnóstico API Resultados en Vivo (ts={ts})</h3>"
-        f"<p><b>HTTP Status:</b> {r.status_code} | <b>Total Loterías:</b> {len(lots)}</p>"
-        f"<ul>{''.join(resumen)}</ul>"
-        "<a href='/'>Volver</a>"
-    )
-  except Exception as e:
-    return f"Error conectando al Worker de resultados: {e} <br><a href='/'>Volver</a>"
+  """Diagnóstico directo del endpoint limpio de la API de resultados."""
+  status_code, data = _consultar_worker_limpio()
+  lots = data.get("loterias", []) if isinstance(data, dict) else []
+  resumen = []
+  for lot in lots[:18]:
+    nom = lot.get("nombre", "")
+    salidos = [
+        f"{s.get('hora')}: {s.get('numero')}-{s.get('animal')}"
+        for s in lot.get("sorteos", [])
+        if s.get("animal") and s.get("animal") != "PENDIENTE" and s.get("numero") != "--"
+    ]
+    resumen.append(f"<li><b>{nom}</b>: {', '.join(salidos) if salidos else 'Sin resultados aún'}</li>")
+  return (
+      f"<h3>Diagnóstico API Resultados ({API_RESULTADOS_WORKER}/)</h3>"
+      f"<p><b>HTTP Status:</b> {status_code} | <b>Total Loterías:</b> {len(lots)}</p>"
+      f"<ul>{''.join(resumen)}</ul>"
+      "<a href='/'>Volver</a>"
+  )
 
 
 @app.route("/debug_db")
@@ -1854,154 +1887,146 @@ def _publicar_sorteo_si_corresponde(
   return True
 
 
+def _procesar_lista_loterias_json(loterias_list):
+  fecha_actual_str = datetime.now().strftime("%Y-%m-%d")
+  agencia_nombre = "AGENCIA HAROLD JOSÉ"
+  nuevos = 0
+  for lot in loterias_list:
+    nombre_loteria = limpiar_texto(str(lot.get("nombre", ""))).upper()
+    if not nombre_loteria:
+      continue
+    for s in lot.get("sorteos", []):
+      animal = limpiar_texto(str(s.get("animal", ""))).upper()
+      numero = limpiar_texto(str(s.get("numero", ""))).upper()
+      hora = limpiar_texto(str(s.get("hora", ""))).upper()
+      if (
+          not animal
+          or animal == "PENDIENTE"
+          or not numero
+          or numero == "--"
+          or not hora
+      ):
+        continue
+      resultado_final = f"{numero} - {animal}"
+      if _publicar_sorteo_si_corresponde(
+          fecha_actual_str,
+          agencia_nombre,
+          nombre_loteria,
+          hora,
+          resultado_final,
+      ):
+        nuevos += 1
+  return nuevos
+
+
 def verificar_resultados():
   global primera_ejecucion
   fecha_actual_str = datetime.now().strftime("%Y-%m-%d")
   agencia_nombre = "AGENCIA HAROLD JOSÉ"
-  nuevos_publicados = 0
 
-  # 1. FUENTE PRINCIPAL CON ANTI-CACHÉ EN TIEMPO REAL
+  # 1. FUENTE PRINCIPAL: Endpoint limpio del Worker (sin ?t=... que provoca 503)
+  status_code, data_json = _consultar_worker_limpio()
+  if status_code == 200 and isinstance(data_json, dict):
+    loterias_list = data_json.get("loterias", [])
+    if data_json.get("ok") and isinstance(loterias_list, list) and loterias_list:
+      _procesar_lista_loterias_json(loterias_list)
+      if primera_ejecucion:
+        primera_ejecucion = False
+        guardar_estado_disco()
+      return
+
+  # 2. RESPALDO SECUNDARIO SI EL WORKER RESPONDE 503
   try:
-    ts_ahora = int(time.time() * 1000)
-    resp_api = http_session.get(
-        f"{API_RESULTADOS_WORKER}/?t={ts_ahora}&nocache=1",
-        headers={
-            "Cache-Control": "no-cache, no-store, must-revalidate",
-            "Pragma": "no-cache",
-        },
-        timeout=10,
-    )
-    if resp_api.status_code == 200:
-      data_json = resp_api.json()
-      loterias_list = data_json.get("loterias", [])
-      if data_json.get("ok") and isinstance(loterias_list, list) and loterias_list:
-        for lot in loterias_list:
-          nombre_loteria = limpiar_texto(str(lot.get("nombre", ""))).upper()
-          if not nombre_loteria:
-            continue
-          for s in lot.get("sorteos", []):
-            animal = limpiar_texto(str(s.get("animal", ""))).upper()
-            numero = limpiar_texto(str(s.get("numero", ""))).upper()
-            hora = limpiar_texto(str(s.get("hora", ""))).upper()
-            if (
-                not animal
-                or animal == "PENDIENTE"
-                or not numero
-                or numero == "--"
-                or not hora
-            ):
-              continue
-            resultado_final = f"{numero} - {animal}"
-            if _publicar_sorteo_si_corresponde(
-                fecha_actual_str,
-                agencia_nombre,
-                nombre_loteria,
-                hora,
-                resultado_final,
-            ):
-              nuevos_publicados += 1
-
-        if primera_ejecucion:
-          primera_ejecucion = False
-          guardar_estado_disco()
-  except Exception as e_api:
-    logging.warning(f"⚠️ Nota consultando Worker API de resultados: {e_api}")
-
-  # 2. RESPALDO PARALELO DIRECTO A WINBIG SI EL WORKER AÚN TIENE CACHÉ VIEJO
-  if nuevos_publicados == 0:
-    try:
-      respuesta = http_session.get(
-          f"{URL_LOTERIA}?t={int(time.time())}", timeout=8
+    respuesta = http_session.get(URL_LOTERIA, timeout=8)
+    if respuesta.status_code == 200:
+      soup = BeautifulSoup(respuesta.text, "html.parser")
+      tarjetas = soup.find_all(
+          ["div", "article", "section"],
+          class_=re.compile(r"card|box|item|lotto|result", re.IGNORECASE),
       )
-      if respuesta.status_code == 200:
-        soup = BeautifulSoup(respuesta.text, "html.parser")
-        tarjetas = soup.find_all(
-            ["div", "article", "section"],
-            class_=re.compile(r"card|box|item|lotto|result", re.IGNORECASE),
+      if not tarjetas:
+        tarjetas = soup.find_all(["div", "section"])
+
+      procesados_en_esta_corrida = set()
+
+      for tarjeta in tarjetas:
+        texto_completo_tarjeta = tarjeta.get_text(" ", strip=True).upper()
+        if (
+            "RESULTADOS DE HOY" in texto_completo_tarjeta
+            or "ÚLTIMOS SALIDOS" in texto_completo_tarjeta
+            or "ULTIMOS SALIDOS" in texto_completo_tarjeta
+        ):
+          continue
+
+        nombre_loteria = ""
+        posibles_titulos = tarjeta.find_all(
+            ["h1", "h2", "h3", "h4", "h5", "span", "div", "strong", "b"],
+            class_=re.compile(r"title|header|name|lotto|text", re.IGNORECASE),
         )
-        if not tarjetas:
-          tarjetas = soup.find_all(["div", "section"])
 
-        procesados_en_esta_corrida = set()
-
-        for tarjeta in tarjetas:
-          texto_completo_tarjeta = tarjeta.get_text(" ", strip=True).upper()
+        for pt in posibles_titulos:
+          t_text = limpiar_texto(pt.get_text(" ", strip=True)).upper()
           if (
-              "RESULTADOS DE HOY" in texto_completo_tarjeta
-              or "ÚLTIMOS SALIDOS" in texto_completo_tarjeta
-              or "ULTIMOS SALIDOS" in texto_completo_tarjeta
+              t_text
+              and len(t_text) > 2
+              and any(c.isalpha() for c in t_text)
+              and not re.search(r"\d{1,2}:\d{2}", t_text)
+              and "PENDIENTE" not in t_text
+              and "RESULTADOS" not in t_text
+              and "WINBIG" not in t_text
+              and "HOY" not in t_text
           ):
+            nombre_loteria = t_text
+            break
+
+        if not nombre_loteria or len(nombre_loteria) > 40:
+          continue
+
+        nombre_loteria = limpiar_texto(
+            re.sub(r"^[^a-zA-ZáéíóúÁÉÍÓÚñÑ0-9]+", "", nombre_loteria)
+        ).upper()
+        if not nombre_loteria:
+          continue
+
+        slots_sorteo = tarjeta.find_all(
+            ["div", "li", "span", "tr"],
+            class_=re.compile(r"item|slot|draw|row|col", re.IGNORECASE),
+        )
+        if not slots_sorteo:
+          slots_sorteo = [tarjeta]
+
+        for slot in slots_sorteo:
+          texto_slot = limpiar_texto(slot.get_text(" ", strip=True)).upper()
+          if "PENDIENTE" in texto_slot:
             continue
 
-          nombre_loteria = ""
-          posibles_titulos = tarjeta.find_all(
-              ["h1", "h2", "h3", "h4", "h5", "span", "div", "strong", "b"],
-              class_=re.compile(r"title|header|name|lotto|text", re.IGNORECASE),
+          match_h = re.search(r"(\d{1,2}:\d{2}\s*(?:AM|PM))", texto_slot)
+          if not match_h:
+            continue
+          hora = limpiar_texto(match_h.group(1)).upper()
+
+          match_res = re.search(
+              r"(\d{1,2}\s-\s[A-ZÁÉÍÓÚÑa-zñáéíóú]+(?:\s+[A-ZÁÉÍÓÚÑa-zñáéíóú]+)?)",
+              texto_slot,
           )
-
-          for pt in posibles_titulos:
-            t_text = limpiar_texto(pt.get_text(" ", strip=True)).upper()
-            if (
-                t_text
-                and len(t_text) > 2
-                and any(c.isalpha() for c in t_text)
-                and not re.search(r"\d{1,2}:\d{2}", t_text)
-                and "PENDIENTE" not in t_text
-                and "RESULTADOS" not in t_text
-                and "WINBIG" not in t_text
-                and "HOY" not in t_text
-            ):
-              nombre_loteria = t_text
-              break
-
-          if not nombre_loteria or len(nombre_loteria) > 40:
+          if not match_res:
             continue
 
-          nombre_loteria = limpiar_texto(
-              re.sub(r"^[^a-zA-ZáéíóúÁÉÍÓÚñÑ0-9]+", "", nombre_loteria)
-          ).upper()
-          if not nombre_loteria:
+          resultado_final = limpiar_texto(match_res.group(1)).upper()
+          clave_slot = (normalizar_nombre(nombre_loteria), hora)
+          if clave_slot in procesados_en_esta_corrida:
             continue
+          procesados_en_esta_corrida.add(clave_slot)
 
-          slots_sorteo = tarjeta.find_all(
-              ["div", "li", "span", "tr"],
-              class_=re.compile(r"item|slot|draw|row|col", re.IGNORECASE),
+          _publicar_sorteo_si_corresponde(
+              fecha_actual_str,
+              agencia_nombre,
+              nombre_loteria,
+              hora,
+              resultado_final,
           )
-          if not slots_sorteo:
-            slots_sorteo = [tarjeta]
-
-          for slot in slots_sorteo:
-            texto_slot = limpiar_texto(slot.get_text(" ", strip=True)).upper()
-            if "PENDIENTE" in texto_slot:
-              continue
-
-            match_h = re.search(r"(\d{1,2}:\d{2}\s*(?:AM|PM))", texto_slot)
-            if not match_h:
-              continue
-            hora = limpiar_texto(match_h.group(1)).upper()
-
-            match_res = re.search(
-                r"(\d{1,2}\s-\s[A-ZÁÉÍÓÚÑa-zñáéíóú]+(?:\s+[A-ZÁÉÍÓÚÑa-zñáéíóú]+)?)",
-                texto_slot,
-            )
-            if not match_res:
-              continue
-
-            resultado_final = limpiar_texto(match_res.group(1)).upper()
-            clave_slot = (normalizar_nombre(nombre_loteria), hora)
-            if clave_slot in procesados_en_esta_corrida:
-              continue
-            procesados_en_esta_corrida.add(clave_slot)
-
-            _publicar_sorteo_si_corresponde(
-                fecha_actual_str,
-                agencia_nombre,
-                nombre_loteria,
-                hora,
-                resultado_final,
-            )
-    except Exception:
-      pass
+  except Exception:
+    pass
 
 
 def enviar_respuesta_privada(chat_id, text):
@@ -2142,7 +2167,7 @@ def iniciar_scheduler():
   scheduler.add_job(
       verificar_resultados,
       "interval",
-      seconds=25,
+      seconds=45,
       max_instances=1,
       misfire_grace_time=60,
       coalesce=True,
