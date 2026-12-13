@@ -54,6 +54,7 @@ TG_API_BASE = "https://telegram-harold.criptoanubis.workers.dev"
 CANAL = "@resultadosagharoldjose"
 ENLACE_CANAL = "https://t.me/resultadosagharoldjose"
 ENLACE_POLLAS = "https://t.me/pollasydupletas"
+ENLACE_PORTAL_APP = "https://portal-agencia-harold.pages.dev/"
 
 bot = telebot.TeleBot(TOKEN, threaded=False)
 scheduler = BackgroundScheduler(timezone="America/Caracas")
@@ -152,17 +153,28 @@ def inicializar_db():
     logging.error(f"❌ Error inicializando base de datos SQLite: {e}")
 
 
+def _normalizar_hora_clave(hora_str):
+  """Normaliza la hora a formato estándar HH:MM AM/PM para que nunca varíe por espacios."""
+  h_clean = re.sub(r"\s+", " ", limpiar_texto(str(hora_str)).upper())
+  try:
+    return datetime.strptime(h_clean, "%I:%M %p").strftime("%I:%M %p")
+  except Exception:
+    return h_clean
+
+
 def verificar_y_registrar_resultado(
     fecha, agencia, loteria, hora, resultado
 ):
-  """Función central atómica para evitar duplicados mediante ID único y SQLite."""
+  """Función central atómica para evitar duplicados por FECHA + AGENCIA + LOTERIA + HORA."""
   f_norm = limpiar_texto(str(fecha)).upper()
   ag_norm = normalizar_nombre(str(agencia))
   lot_norm = normalizar_nombre(str(loteria))
-  h_norm = limpiar_texto(str(hora)).upper()
+  h_norm = _normalizar_hora_clave(hora)
   res_norm = limpiar_texto(str(resultado)).upper()
 
-  result_id = f"{f_norm}_{ag_norm}_{lot_norm}_{h_norm}_{res_norm}"
+  # Clave estricta por sorteo (sin el texto del animalito) para bloquear repeticiones
+  # aunque la web cambie el nombre del animalito horas después (ej: GRILLO -> GRILLO PATRONUS)
+  result_id = f"{f_norm}_{ag_norm}_{lot_norm}_{h_norm}"
 
   try:
     conn = sqlite3.connect(DB_FILE)
@@ -191,11 +203,11 @@ def verificar_y_registrar_resultado(
       conn.close()
 
 
-def es_hora_actual_valida(hora_sorteo_str, tolerancia_minutos=90):
-  """Permite publicar resultados de la hora actual y anterior reciente sin publicar sorteos viejos de la madrugada."""
+def es_hora_actual_valida(hora_sorteo_str, tolerancia_minutos=40):
+  """Solo publica sorteos recientes (máximo 40 min de diferencia) para evitar reenviar sorteos viejos de horas anteriores."""
   try:
     ahora = datetime.now()
-    hora_limpia = re.sub(r"\s+", " ", hora_sorteo_str.strip().upper())
+    hora_limpia = _normalizar_hora_clave(hora_sorteo_str)
     dt_sorteo = datetime.strptime(hora_limpia, "%I:%M %p").replace(
         year=ahora.year, month=ahora.month, day=ahora.day
     )
@@ -432,6 +444,17 @@ TEXTO_CASHEA = (
     " segura! ⚡"
 )
 
+TEXTO_PROMO_PORTAL = (
+    "🚀 *¡TODO EN UN SOLO LUGAR • AGENCIA HAROLD JOSÉ!* 🚀\n\n"
+    "Entra ya a nuestro *Portal Oficial* y consulta al instante:\n"
+    "✅ *Resultados en vivo* de todas las loterías\n"
+    "🍀 *Datos gratis y Pirámide* del día\n"
+    "🎟️ *Pollas del día* y *Sorteos especiales*\n\n"
+    "_Muy pronto podrás jugar directo desde la app con total seguridad y"
+    " respaldo._ 🔒\n\n"
+    "👇 *Toca el botón para entrar ahora:*"
+)
+
 HEADER_RESULTADOS = (
     "AGENCIA HAROLD JOSÉ\n"
     "SEGURIDAD Y CONFIANZA\n"
@@ -500,6 +523,7 @@ def home():
       "👉 <a href='/test/piramide'>Probar Pirámide Numérica con Sumas por Fila (6:31 AM)</a><br>"
       "👉 <a href='/test/regalos'>Probar Regalos de la Agencia (6:45 AM)</a><br>"
       "👉 <a href='/test/saludo'>Probar Saludo Matutino (7:00 AM)</a><br>"
+      "👉 <a href='/test/portal'><b>Probar Promo Portal App Web (7:45am / 12:30pm / 5:30pm / 9:09pm)</b></a><br>"
       "👉 <a href='/test/publicidad'>Probar Aviso Publicitario (7am/3pm/6pm)</a><br>"
       "👉 <a href='/test/cashea'>Probar Aviso con Botones Cashea (9am a 4:30 pm)</a><br>"
       "👉 <a href='/test/tiempocumplido'>Probar Tiempo Cumplido (Minuto 55)</a><br>"
@@ -654,6 +678,11 @@ def test_regalos():
 @app.route("/test/saludo")
 def test_saludo():
   return ejecutar_en_segundo_plano(enviar_saludo_matutino)
+
+
+@app.route("/test/portal")
+def test_portal():
+  return ejecutar_en_segundo_plano(enviar_anuncio_portal_app)
 
 
 @app.route("/test/publicidad")
@@ -1051,6 +1080,16 @@ def enviar_saludo_matutino():
       " en sus jugadas el día de hoy y a ganar! 🍀🔥",
       disable_web_preview=True,
   )
+
+
+def enviar_anuncio_portal_app():
+  markup = InlineKeyboardMarkup()
+  markup.add(
+      InlineKeyboardButton(
+          "🌐 ENTRAR AL PORTAL • RESULTADOS Y DATOS", url=ENLACE_PORTAL_APP
+      )
+  )
+  enviar_telegram_con_botones(TEXTO_PROMO_PORTAL, markup.to_dict())
 
 
 def enviar_anuncio_publicitario():
@@ -1622,8 +1661,8 @@ BLOQUES_PIZARRA = [
             ("04:15 PM", ["G.PLUS", "C.PLUS", "SELV"], {}),
             ("05:15 PM", ["G.PLUS", "C.PLUS", "SELV"], {}),
             ("06:15 PM", ["G.PLUS", "C.PLUS", "SELV"], {}),
-            ("07:15 PM", ["G.PLUS", "C.PLUS"], {}),
-            ("08:15 PM", ["G.PLUS", "C.PLUS"], {}),
+            ("07:15 PM", ["G.PLUS", "C.PLUS", "SELV"], {}),
+            ("08:15 PM", ["G.PLUS", "C.PLUS", "SELV"], {}),
         ],
     ),
     (
@@ -1830,7 +1869,7 @@ def _publicar_sorteo_si_corresponde(
   if not es_nuevo:
     return False
 
-  if not es_hora_actual_valida(hora, tolerancia_minutos=90):
+  if not es_hora_actual_valida(hora, tolerancia_minutos=40):
     return False
 
   markup_wa = InlineKeyboardMarkup()
@@ -2134,6 +2173,12 @@ def iniciar_scheduler():
   scheduler.add_job(enviar_saludo_matutino, "cron", hour=7, minute=0)
   scheduler.add_job(enviar_tasa_dolar, "cron", hour=6, minute=30)
   scheduler.add_job(enviar_tasa_dolar, "cron", hour=18, minute=30)
+
+  # 4 horarios diarios de publicidad para tu Portal Web App
+  scheduler.add_job(enviar_anuncio_portal_app, "cron", hour=7, minute=45)
+  scheduler.add_job(enviar_anuncio_portal_app, "cron", hour=12, minute=30)
+  scheduler.add_job(enviar_anuncio_portal_app, "cron", hour=17, minute=30)
+  scheduler.add_job(enviar_anuncio_portal_app, "cron", hour=21, minute=9)
 
   scheduler.add_job(enviar_anuncio_publicitario, "cron", hour=7, minute=0)
   scheduler.add_job(enviar_anuncio_publicitario, "cron", hour=15, minute=0)
