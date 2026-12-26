@@ -77,49 +77,6 @@ http_session.headers.update({
     "Referer": "https://lotery.winbigvzla.com/",
 })
 
-# Lista oficial de loterías de Winbig para extracción precisa
-LOTERIAS_WINBIG = [
-    ("LOTTO ACTIVO", ["LOTTO ACTIVO"]),
-    ("LA GRANJITA", ["LA GRANJITA"]),
-    ("GUACA ACTIVA", ["GUACA ACTIVA"]),
-    ("MEGA GUACA", ["MEGA GUACA"]),
-    ("GUACHARO ACTIVO", ["GUACHARO ACTIVO", "GUÁCHARO ACTIVO"]),
-    ("EL GUACHARITO MILLONARIO", ["EL GUACHARITO MILLONARIO"]),
-    ("RULETA ROYAL", ["RULETA ROYAL"]),
-    ("SELVA PLUS", ["SELVA PLUS"]),
-    ("LOTTO ACTIVO RD INT", ["LOTTO ACTIVO RD INT"]),
-    ("GRANJA MILLONARIA", ["GRANJA MILLONARIA"]),
-    ("CONDOR GANA", ["CONDOR GANA", "CÓNDOR GANA"]),
-    ("CENTENA ANIMAL", ["CENTENA ANIMAL"]),
-    ("CENTENA PLUS", ["CENTENA PLUS"]),
-    ("LOTTO ACTIVO RDOMINICANA", ["LOTTO ACTIVO RDOMINICANA", "LOTTO ACTIVO DOMINICANA"]),
-    ("RULETA ACTIVA", ["RULETA ACTIVA"]),
-    ("LOTTO CHAIMA", ["LOTTO CHAIMA"]),
-    ("CAZALOTON", ["CAZALOTON", "CAZALOTÓN"]),
-    ("CHANCE ANIMAL", ["CHANCE ANIMAL"]),
-    ("LA RICACHONA", ["LA RICACHONA"]),
-    ("TROPIGANA", ["TROPIGANA"]),
-    ("FRUITAGANA", ["FRUITAGANA"]),
-    ("GRANJITA PLUS", ["GRANJITA PLUS"]),
-    ("GRANJAZO", ["GRANJAZO"]),
-    ("PANDA PLUS", ["PANDA PLUS"]),
-    ("MEGA ANIMAL", ["MEGA ANIMAL"]),
-    ("MONJE MILLONARIO", ["MONJE MILLONARIO"]),
-    ("LOTTO GATO", ["LOTTO GATO"]),
-    ("GATAZO", ["GATAZO"]),
-    ("ZOOLOGICO ACTIVO", ["ZOOLOGICO ACTIVO", "ZOOLÓGICO ACTIVO"]),
-    ("LOTOANIMALITO", ["LOTOANIMALITO", "LOTTO ANIMALITO"]),
-    ("LOTTO PANTERA", ["LOTTO PANTERA"]),
-    ("LOTTO REAL", ["LOTTO REAL"]),
-    ("LOTTO LA QUINTA", ["LOTTO LA QUINTA"]),
-    ("RULETON PERU", ["RULETON PERU", "RULETÓN PERÚ"]),
-    ("LOTTOMAX", ["LOTTOMAX"]),
-    ("RULETON COLOMBIA", ["RULETON COLOMBIA", "RULETÓN COLOMBIA"]),
-    ("RULETON VENEZUELA", ["RULETON VENEZUELA", "RULETÓN VENEZUELA"]),
-    ("CALAMAR A", ["CALAMAR A"]),
-    ("CALAMAR B", ["CALAMAR B"]),
-]
-
 # Control estricto anti-duplicados y memoria
 primera_ejecucion = False
 ultima_hora_polla = None
@@ -541,7 +498,7 @@ def home():
       f"¡El bot de resultados de la AGENCIA HAROLD JOSÉ está activo en el canal"
       f" oficial {CANAL}!<br><br>"
       f"<b>Conexión Render ↔ Telegram:</b> {tg_status}<br>"
-      f"<b>Fuente Principal:</b> Winbig Directo ({URL_LOTERIA})<br>"
+      f"<b>Fuente Principal:</b> Winbig JSON Directo (loteriasData)<br>"
       f"<b>Estado del aviso de taquilla de hoy:</b> {estado_tag}<br>"
       f"<b>Estado de la imagen de Cashea:</b> {cashea_tag}<br><br>"
       "<b>Subir Imagen Directa:</b><br>"
@@ -554,7 +511,7 @@ def home():
       "📋 <a href='/pizarra'><b>Ver / Copiar Pizarra Consolidada Actualizada (WhatsApp)</b></a><br>"
       "👉 <a href='/test/pizarra'>Publicar Pizarra Consolidada Ahora en Telegram</a><br>"
       "🔍 <a href='/debug_db'>Ver nombres y horas exactas en Base de Datos</a><br>"
-      "🌐 <a href='/debug_web'><b>Diagnóstico Directo Winbig (Inspección Cruda)</b></a><br><br>"
+      "🌐 <a href='/debug_web'><b>Diagnóstico Directo Winbig (Tiempo Real)</b></a><br><br>"
       "<b>Enlaces de prueba rápida (Test instantáneo):</b><br>"
       "👉 <a href='/test/madrugada'>Probar Saludo de Madrugada (6:30 AM)</a><br>"
       "👉 <a href='/test/piramide'>Probar Pirámide Numérica con Sumas por Fila (6:31 AM)</a><br>"
@@ -572,17 +529,8 @@ def home():
   )
 
 
-def _limpiar_html_texto(html_fragmento):
-  txt = re.sub(r"<script[\s\S]*?</script>", " ", html_fragmento, flags=re.IGNORECASE)
-  txt = re.sub(r"<style[\s\S]*?</style>", " ", txt, flags=re.IGNORECASE)
-  txt = re.sub(r"<br\s*/?>", " ", txt, flags=re.IGNORECASE)
-  txt = re.sub(r"<[^>]+>", " ", txt)
-  txt = txt.replace("&nbsp;", " ").replace("&amp;", "&")
-  return re.sub(r"\s+", " ", txt).strip()
-
-
 def _extraer_resultados_winbig_directo():
-  """Lee directamente https://lotery.winbigvzla.com/resultados con cache-busting."""
+  """Extrae el JSON exacto loteriasData directamente desde https://lotery.winbigvzla.com/resultados."""
   url_fresca = f"{URL_LOTERIA}?t={int(time.time() * 1000)}"
   headers_winbig = {
       "User-Agent": random.choice([
@@ -607,59 +555,38 @@ def _extraer_resultados_winbig_directo():
     logging.warning(f"⚠️ Error conectando directo a Winbig: {e}")
     return 503, []
 
+  m = re.search(r"loteriasData\s*:\s*\[", html)
+  if not m:
+    logging.warning("⚠️ No se encontró loteriasData en el HTML de Winbig.")
+    return 200, []
+
+  try:
+    inicio_json = m.end() - 1
+    raw_data, _ = json.JSONDecoder().raw_decode(html, inicio_json)
+  except Exception as e:
+    logging.error(f"❌ Error parseando JSON loteriasData: {e}")
+    return 200, []
+
   loterias_encontradas = []
-  for nombre_oficial, patrones in LOTERIAS_WINBIG:
-    m_inicio = None
-    for pat in patrones:
-      regex_ini = re.compile(
-          rf">\s*{re.escape(pat)}\s*<[\s\S]{{0,700}}?(?:SORTEOS\s+OFICIALES|\d+\s*/\s*\d+\s*SORTEOS)",
-          re.IGNORECASE,
-      )
-      m_inicio = regex_ini.search(html)
-      if m_inicio:
-        break
-    if not m_inicio:
+  for lot in raw_data:
+    if not isinstance(lot, dict):
       continue
-
-    resto = html[m_inicio.end(): m_inicio.end() + 55000]
-    m_fin = re.search(r"ESTAD[IÍ]STICAS|COMPARTIR|\bJAULAS\b", resto, re.IGNORECASE)
-    cuerpo = resto[: m_fin.start()] if m_fin else resto[:40000]
-
-    matches_hora = list(re.finditer(r"\b(\d{1,2}:\d{2}\s*(?:AM|PM))\b", cuerpo, re.IGNORECASE))
+    nombre_lot = limpiar_texto(str(lot.get("loteria", ""))).upper()
+    if not nombre_lot:
+      continue
     sorteos = []
-    horas_vistas = set()
-
-    for idx, mh in enumerate(matches_hora):
-      hora = re.sub(r"\s+", " ", mh.group(1).upper()).strip()
-      if hora in horas_vistas:
+    for s in lot.get("sorteos", []):
+      if not isinstance(s, dict):
         continue
-      horas_vistas.add(hora)
-
-      next_pos = matches_hora[idx + 1].start() if idx + 1 < len(matches_hora) else len(cuerpo)
-      texto_despues = _limpiar_html_texto(cuerpo[mh.end(): next_pos])
-
-      es_pendiente = bool(re.match(r"^PENDIENTE\b", texto_despues, re.IGNORECASE)) or (
-          "PENDIENTE" in texto_despues.upper()
-          and not re.search(r"\b(00|\d{1,3})\s*[-–]\s*[A-ZÁÉÍÓÚÑ]{2,}", texto_despues, re.IGNORECASE)
-      )
-      if es_pendiente:
+      if not s.get("tiene_resultado"):
         continue
-
-      m_res = re.search(
-          r"\b(00|\d{1,3})\s*[-–]\s*([A-ZÁÉÍÓÚÑ\s.]{2,28})",
-          texto_despues,
-          re.IGNORECASE,
-      )
-      if not m_res:
-        continue
-
-      numero = m_res.group(1).strip()
-      animal = re.sub(r"\s+\d+.*$", "", m_res.group(2)).strip().upper()
-      if numero and animal and animal != "PENDIENTE":
+      hora = limpiar_texto(str(s.get("hora_legible", ""))).upper()
+      numero = limpiar_texto(str(s.get("numero", ""))).upper()
+      animal = limpiar_texto(str(s.get("nombre", ""))).upper()
+      if hora and numero and animal and animal != "PENDIENTE":
         sorteos.append({"hora": hora, "numero": numero, "animal": animal})
-
     if sorteos:
-      loterias_encontradas.append({"nombre": nombre_oficial, "sorteos": sorteos})
+      loterias_encontradas.append({"nombre": nombre_lot, "sorteos": sorteos})
 
   return 200, loterias_encontradas
 
@@ -700,34 +627,22 @@ def push_resultados():
 
 @app.route("/debug_web")
 def debug_web():
-  """Inspección cruda del HTML de Winbig para ver su estructura real."""
-  url_fresca = f"{URL_LOTERIA}?t={int(time.time() * 1000)}"
-  headers_wb = {
-      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-      "Referer": "https://lotery.winbigvzla.com/",
-      "Cache-Control": "no-cache",
-  }
-  try:
-    r = requests.get(url_fresca, headers=headers_wb, timeout=15)
-    html = r.text
-    tiene_lotto = "LOTTO ACTIVO" in html.upper()
-    tiene_1200 = "12:00" in html
-    tiene_ballena = "BALLENA" in html.upper()
-    apis = sorted(set(re.findall(r'["\'](/api/[^"\']+|https?://[^"\']*api[^"\']*)["\']', html, re.IGNORECASE)))
-    idx = html.upper().find("LOTTO ACTIVO")
-    muestra = html[max(0, idx - 100): idx + 1800] if idx != -1 else html[:2000]
-    muestra_segura = muestra.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    return (
-        f"<h3>Inspección Winbig</h3>"
-        f"<p><b>Status:</b> {r.status_code} | <b>Tamaño HTML:</b> {len(html)} bytes</p>"
-        f"<p><b>Contiene LOTTO ACTIVO:</b> {tiene_lotto} | <b>Contiene 12:00:</b> {tiene_1200} | <b>Contiene BALLENA:</b> {tiene_ballena}</p>"
-        f"<p><b>APIs detectadas en el HTML:</b> {apis[:15]}</p>"
-        f"<pre style='background:#111;color:#0f0;padding:10px;overflow:auto;'>{muestra_segura}</pre>"
-        "<a href='/'>Volver</a>"
-    )
-  except Exception as e:
-    return f"Error: {e}"
+  """Diagnóstico directo leyendo el JSON loteriasData de Winbig en tiempo real."""
+  status_code, lots = _extraer_resultados_winbig_directo()
+  resumen = []
+  for lot in lots:
+    nom = lot.get("nombre", "")
+    salidos = [
+        f"{s.get('hora')}: {s.get('numero')}-{s.get('animal')}"
+        for s in lot.get("sorteos", [])
+    ]
+    resumen.append(f"<li><b>{nom}</b>: {', '.join(salidos)}</li>")
+  return (
+      f"<h3>Diagnóstico Directo Winbig JSON (loteriasData)</h3>"
+      f"<p><b>HTTP Status:</b> {status_code} | <b>Total Loterías con resultados:</b> {len(lots)}</p>"
+      f"<ul>{''.join(resumen)}</ul>"
+      "<a href='/'>Volver</a>"
+  )
 
 
 @app.route("/debug_db")
@@ -2100,7 +2015,7 @@ def _procesar_lista_loterias_json(loterias_list):
 def verificar_resultados():
   global primera_ejecucion
 
-  # 1. FUENTE PRINCIPAL: Lectura directa de https://lotery.winbigvzla.com/resultados
+  # 1. FUENTE PRINCIPAL: JSON directo loteriasData desde https://lotery.winbigvzla.com/resultados
   status_wb, loterias_wb = _extraer_resultados_winbig_directo()
   if status_wb == 200 and loterias_wb:
     _procesar_lista_loterias_json(loterias_wb)
