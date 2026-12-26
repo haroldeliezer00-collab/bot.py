@@ -1934,11 +1934,28 @@ def _publicar_sorteo_si_corresponde(
   )
   markup_dict = markup_wa.to_dict()
 
+  # Formatear especialmente RULETA ACTIVA ESP cuando viene como {"A":"1","B":"33","C":"12","D":"5"} - ABCD
+  resultado_mostrar = resultado_final
+  es_ruleta_esp = False
+  if "{" in resultado_final and "}" in resultado_final:
+    try:
+      json_part = resultado_final[
+          resultado_final.find("{") : resultado_final.find("}") + 1
+      ]
+      data_abcd = json.loads(json_part)
+      if isinstance(data_abcd, dict):
+        lineas_abcd = [f"{k}-{v}" for k, v in data_abcd.items()]
+        resultado_mostrar = "\n" + "\n".join(lineas_abcd)
+        es_ruleta_esp = True
+    except Exception:
+      pass
+
+  separador_hora = "" if es_ruleta_esp else "  "
   mensaje_res = (
       "🎯 AGENCIA HAROLD JOSÉ 🎯\n"
       "•••••••••••••••••••••••••••••••••••\n"
       f"🎰 {nombre_loteria}\n"
-      f"🕒 {hora}  {resultado_final}\n"
+      f"🕒 {hora}{separador_hora}{resultado_mostrar}\n"
       "•••••••••••••••••••••••••••••••••••\n"
       "📲 WHATSAPP: 04124489363"
   )
@@ -1955,28 +1972,30 @@ def _publicar_sorteo_si_corresponde(
 
   time.sleep(0.5)
 
-  num_match = re.search(r"^(\d{1,2})", resultado_final)
-  if num_match and regalos_hoy:
-    num_limpio = num_match.group(1)
-    for r_num, r_animal in regalos_hoy:
-      if (
-          num_limpio.lstrip("0") == r_num.lstrip("0")
-          or num_limpio == r_num
-      ):
-        mensaje_acierto = (
-            "🎉🎉 ¡ACERTAMOS! 🎉🎉\n\n✅ 🎁 Regalo del Día\n\n"
-            f"🎯 {resultado_final}\n"
-            f"🎲 🎰 {nombre_loteria}\n"
-            f"🕒 {hora}\n\n📲 WHATSAPP: 04124489363\n\n🍀 ¡Felicidades"
-            " a todos los que confiaron en Agencia Harold José!"
-        )
-        if enviar_telegram_con_botones(mensaje_acierto, markup_dict):
-          logging.info(
-              "[RESULT SENT] Mensaje de acierto enviado a Telegram:"
-              f" {nombre_loteria} | {hora}"
+  # No comparar regalos del día contra el JSON de RULETA ACTIVA ESP
+  if not es_ruleta_esp:
+    num_match = re.search(r"^(\d{1,2})", resultado_final)
+    if num_match and regalos_hoy:
+      num_limpio = num_match.group(1)
+      for r_num, r_animal in regalos_hoy:
+        if (
+            num_limpio.lstrip("0") == r_num.lstrip("0")
+            or num_limpio == r_num
+        ):
+          mensaje_acierto = (
+              "🎉🎉 ¡ACERTAMOS! 🎉🎉\n\n✅ 🎁 Regalo del Día\n\n"
+              f"🎯 {resultado_final}\n"
+              f"🎲 🎰 {nombre_loteria}\n"
+              f"🕒 {hora}\n\n📲 WHATSAPP: 04124489363\n\n🍀 ¡Felicidades"
+              " a todos los que confiaron en Agencia Harold José!"
           )
-        time.sleep(0.5)
-        break
+          if enviar_telegram_con_botones(mensaje_acierto, markup_dict):
+            logging.info(
+                "[RESULT SENT] Mensaje de acierto enviado a Telegram:"
+                f" {nombre_loteria} | {hora}"
+            )
+          time.sleep(0.5)
+          break
   return True
 
 
