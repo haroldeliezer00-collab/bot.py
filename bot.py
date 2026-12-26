@@ -554,7 +554,7 @@ def home():
       "📋 <a href='/pizarra'><b>Ver / Copiar Pizarra Consolidada Actualizada (WhatsApp)</b></a><br>"
       "👉 <a href='/test/pizarra'>Publicar Pizarra Consolidada Ahora en Telegram</a><br>"
       "🔍 <a href='/debug_db'>Ver nombres y horas exactas en Base de Datos</a><br>"
-      "🌐 <a href='/debug_web'><b>Diagnóstico Directo Winbig (Tiempo Real)</b></a><br><br>"
+      "🌐 <a href='/debug_web'><b>Diagnóstico Directo Winbig (Inspección Cruda)</b></a><br><br>"
       "<b>Enlaces de prueba rápida (Test instantáneo):</b><br>"
       "👉 <a href='/test/madrugada'>Probar Saludo de Madrugada (6:30 AM)</a><br>"
       "👉 <a href='/test/piramide'>Probar Pirámide Numérica con Sumas por Fila (6:31 AM)</a><br>"
@@ -611,7 +611,6 @@ def _extraer_resultados_winbig_directo():
   for nombre_oficial, patrones in LOTERIAS_WINBIG:
     m_inicio = None
     for pat in patrones:
-      # Compatible con el formato antiguo ("SORTEOS OFICIALES") y el nuevo ("5/12 SORTEOS")
       regex_ini = re.compile(
           rf">\s*{re.escape(pat)}\s*<[\s\S]{{0,700}}?(?:SORTEOS\s+OFICIALES|\d+\s*/\s*\d+\s*SORTEOS)",
           re.IGNORECASE,
@@ -701,22 +700,34 @@ def push_resultados():
 
 @app.route("/debug_web")
 def debug_web():
-  """Diagnóstico directo leyendo Winbig en tiempo real."""
-  status_code, lots = _extraer_resultados_winbig_directo()
-  resumen = []
-  for lot in lots[:20]:
-    nom = lot.get("nombre", "")
-    salidos = [
-        f"{s.get('hora')}: {s.get('numero')}-{s.get('animal')}"
-        for s in lot.get("sorteos", [])
-    ]
-    resumen.append(f"<li><b>{nom}</b>: {', '.join(salidos) if salidos else 'Sin resultados aún'}</li>")
-  return (
-      f"<h3>Diagnóstico Directo Winbig ({URL_LOTERIA})</h3>"
-      f"<p><b>HTTP Status:</b> {status_code} | <b>Total Loterías con resultados:</b> {len(lots)}</p>"
-      f"<ul>{''.join(resumen)}</ul>"
-      "<a href='/'>Volver</a>"
-  )
+  """Inspección cruda del HTML de Winbig para ver su estructura real."""
+  url_fresca = f"{URL_LOTERIA}?t={int(time.time() * 1000)}"
+  headers_wb = {
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "Referer": "https://lotery.winbigvzla.com/",
+      "Cache-Control": "no-cache",
+  }
+  try:
+    r = requests.get(url_fresca, headers=headers_wb, timeout=15)
+    html = r.text
+    tiene_lotto = "LOTTO ACTIVO" in html.upper()
+    tiene_1200 = "12:00" in html
+    tiene_ballena = "BALLENA" in html.upper()
+    apis = sorted(set(re.findall(r'["\'](/api/[^"\']+|https?://[^"\']*api[^"\']*)["\']', html, re.IGNORECASE)))
+    idx = html.upper().find("LOTTO ACTIVO")
+    muestra = html[max(0, idx - 100): idx + 1800] if idx != -1 else html[:2000]
+    muestra_segura = muestra.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return (
+        f"<h3>Inspección Winbig</h3>"
+        f"<p><b>Status:</b> {r.status_code} | <b>Tamaño HTML:</b> {len(html)} bytes</p>"
+        f"<p><b>Contiene LOTTO ACTIVO:</b> {tiene_lotto} | <b>Contiene 12:00:</b> {tiene_1200} | <b>Contiene BALLENA:</b> {tiene_ballena}</p>"
+        f"<p><b>APIs detectadas en el HTML:</b> {apis[:15]}</p>"
+        f"<pre style='background:#111;color:#0f0;padding:10px;overflow:auto;'>{muestra_segura}</pre>"
+        "<a href='/'>Volver</a>"
+    )
+  except Exception as e:
+    return f"Error: {e}"
 
 
 @app.route("/debug_db")
