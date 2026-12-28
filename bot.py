@@ -60,7 +60,6 @@ bot = telebot.TeleBot(TOKEN, threaded=False)
 scheduler = BackgroundScheduler(timezone="America/Caracas")
 
 API_RESULTADOS_WORKER = "https://api-resultados-harold.agharoldjose.workers.dev"
-WORKER_ADMIN_KEY = os.environ.get("WORKER_ADMIN_KEY", "Harold2026*")
 URL_LOTERIA = "https://lotery.winbigvzla.com/resultados"
 URL_BCV = "https://www.bcv.org.ve/"
 STATE_FILE = "bot_state.json"
@@ -604,28 +603,6 @@ def _consultar_worker_limpio():
       logging.warning(f"⚠️ Error consultando Worker (intento {intento+1}/2): {e}")
     time.sleep(2)
   return 503, {}
-
-
-def _enviar_loterias_al_worker_sync(fecha_iso, loterias_list):
-  """Envía en segundo plano los resultados obtenidos al Worker sin afectar el bot."""
-  try:
-    if not API_RESULTADOS_WORKER or not loterias_list:
-      return
-    resp = requests.post(
-        f"{API_RESULTADOS_WORKER}/sync-resultados",
-        headers={
-            "Content-Type": "application/json",
-            "X-Admin-Key": WORKER_ADMIN_KEY,
-        },
-        json={"fecha": fecha_iso, "loterias": loterias_list},
-        timeout=12,
-    )
-    if resp.status_code == 200:
-      logging.info(f"☁️ Resultados sincronizados con Worker ({fecha_iso}).")
-    else:
-      logging.warning(f"⚠️ Worker sync devolvió HTTP {resp.status_code}")
-  except Exception as e:
-    logging.warning(f"⚠️ Nota sincronizando con Worker: {e}")
 
 
 @app.route("/push_resultados", methods=["POST", "OPTIONS"])
@@ -1823,10 +1800,7 @@ def _formatear_celda_pizarra(codigo_loteria, resultado_raw):
   elif num_str == "0":
     num_fmt = "  0"
   else:
-    try:
-      num_fmt = f"{int(num_str):02d}"
-    except Exception:
-      num_fmt = num_str
+    num_fmt = f"{int(num_str):02d}"
 
   emoji = ""
   for clave_anim, em in EMOJIS_ANIMAL_POR_NOMBRE:
@@ -2054,14 +2028,6 @@ def _procesar_lista_loterias_json(loterias_list):
           resultado_final,
       ):
         nuevos += 1
-
-  if loterias_list:
-    Thread(
-        target=_enviar_loterias_al_worker_sync,
-        args=(fecha_actual_str, loterias_list),
-        daemon=True,
-    ).start()
-
   return nuevos
 
 
