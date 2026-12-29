@@ -511,6 +511,7 @@ def home():
       "📋 <a href='/pizarra'><b>Ver / Copiar Pizarra Consolidada Actualizada (WhatsApp)</b></a><br>"
       "👉 <a href='/test/pizarra'>Publicar Pizarra Consolidada Ahora en Telegram</a><br>"
       "🔍 <a href='/debug_db'>Ver nombres y horas exactas en Base de Datos</a><br>"
+      "🧹 <a href='/reset_db'><b>Limpiar Base de Datos SQLite (Borrar resultados guardados)</b></a><br>"
       "🌐 <a href='/debug_web'><b>Diagnóstico Directo Winbig (Tiempo Real)</b></a><br><br>"
       "<b>Enlaces de prueba rápida (Test instantáneo):</b><br>"
       "👉 <a href='/test/madrugada'>Probar Saludo de Madrugada (6:30 AM)</a><br>"
@@ -662,6 +663,19 @@ def debug_db():
         for lot, h, r in filas
     )
     return f"<h3>Resultados guardados hoy ({hoy_str}):</h3><ul>{items}</ul><a href='/'>Volver</a>"
+  except Exception as e:
+    return f"Error: {e}"
+
+
+@app.route("/reset_db")
+def reset_db():
+  try:
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM sent_results")
+    conn.commit()
+    conn.close()
+    return "✅ Base de datos SQLite limpiada correctamente. <a href='/'>Volver</a>"
   except Exception as e:
     return f"Error: {e}"
 
@@ -986,6 +1000,20 @@ def limpiar_memoria_diaria():
   imagen_taquilla_file_id = None
   ultima_hora_polla = None
   regalos_hoy = []
+  try:
+    hoy_str = datetime.now().strftime("%Y-%m-%d")
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    # Borra todo lo de días anteriores y cualquier dato colado antes de las 7:20 AM
+    if datetime.now().hour < 7:
+      cursor.execute("DELETE FROM sent_results")
+    else:
+      cursor.execute("DELETE FROM sent_results WHERE fecha != ?", (hoy_str,))
+    conn.commit()
+    conn.close()
+    logging.info("🗄️ Base de datos SQLite limpiada para el nuevo día.")
+  except Exception as e:
+    logging.error(f"❌ Error limpiando SQLite: {e}")
   guardar_estado_disco()
   guardar_respaldo_en_telegram("cashea", imagen_cashea_file_id)
   logging.info(
@@ -2034,6 +2062,12 @@ def _procesar_lista_loterias_json(loterias_list):
 def verificar_resultados():
   global primera_ejecucion
 
+  # CANDADO DE HORARIO: No consultar resultados de madrugada para NO guardar los de ayer con fecha de hoy
+  ahora = datetime.now()
+  minutos_del_dia = ahora.hour * 60 + ahora.minute
+  if minutos_del_dia < (7 * 60 + 20) or minutos_del_dia > (21 * 60 + 5):
+    return
+
   # 1. FUENTE PRINCIPAL: JSON directo loteriasData desde https://lotery.winbigvzla.com/resultados
   status_wb, loterias_wb = _extraer_resultados_winbig_directo()
   if status_wb == 200 and loterias_wb:
@@ -2154,6 +2188,7 @@ def handle_channel_posts(message):
 
 def iniciar_scheduler():
   scheduler.add_job(limpiar_memoria_diaria, "cron", hour=0, minute=0)
+  scheduler.add_job(limpiar_memoria_diaria, "cron", hour=7, minute=0)
   scheduler.add_job(enviar_saludo_madrugada, "cron", hour=6, minute=30)
   scheduler.add_job(enviar_piramide_diaria, "cron", hour=6, minute=31)
   scheduler.add_job(enviar_regalos_agencia, "cron", hour=6, minute=45)
