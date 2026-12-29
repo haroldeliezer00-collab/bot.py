@@ -54,7 +54,6 @@ TG_API_BASE = "https://telegram-harold.criptoanubis.workers.dev"
 CANAL = "@resultadosagharoldjose"
 ENLACE_CANAL = "https://t.me/resultadosagharoldjose"
 ENLACE_POLLAS = "https://t.me/pollasydupletas"
-ENLACE_PORTAL_APP = "https://portal-agencia-harold.pages.dev/"
 
 bot = telebot.TeleBot(TOKEN, threaded=False)
 scheduler = BackgroundScheduler(timezone="America/Caracas")
@@ -439,15 +438,6 @@ TEXTO_CASHEA = (
     " segura! ⚡"
 )
 
-TEXTO_PROMO_PORTAL = (
-    "🚀 *¡TODO EN UN SOLO LUGAR • AGENCIA HAROLD JOSÉ!* 🚀\n\n"
-    "Entra ya a nuestro *Portal Oficial* y consulta al instante:\n"
-    "✅ *Resultados en vivo* de todas las loterías\n"
-    "🍀 *Datos gratis y Pirámide* del día\n"
-    "🎟️ *Pollas del día* y *Sorteos especiales*\n\n"
-    "👇 *Toca el botón para entrar ahora:*"
-)
-
 HEADER_RESULTADOS = (
     "AGENCIA HAROLD JOSÉ\n"
     "SEGURIDAD Y CONFIANZA\n"
@@ -518,7 +508,6 @@ def home():
       "👉 <a href='/test/piramide'>Probar Pirámide Numérica con Sumas por Fila (6:31 AM)</a><br>"
       "👉 <a href='/test/regalos'>Probar Regalos de la Agencia (6:45 AM)</a><br>"
       "👉 <a href='/test/saludo'>Probar Saludo Matutino (7:00 AM)</a><br>"
-      "👉 <a href='/test/portal'><b>Probar Promo Portal App Web (7:45am / 12:30pm / 5:30pm / 9:09pm)</b></a><br>"
       "👉 <a href='/test/publicidad'>Probar Aviso Publicitario (7am/3pm/6pm)</a><br>"
       "👉 <a href='/test/cashea'>Probar Aviso con Botones Cashea (9am a 4:30 pm)</a><br>"
       "👉 <a href='/test/tiempocumplido'>Probar Tiempo Cumplido (Minuto 55)</a><br>"
@@ -746,11 +735,6 @@ def test_regalos():
 @app.route("/test/saludo")
 def test_saludo():
   return ejecutar_en_segundo_plano(enviar_saludo_matutino)
-
-
-@app.route("/test/portal")
-def test_portal():
-  return ejecutar_en_segundo_plano(enviar_anuncio_portal_app)
 
 
 @app.route("/test/publicidad")
@@ -1162,16 +1146,6 @@ def enviar_saludo_matutino():
       " en sus jugadas el día de hoy y a ganar! 🍀🔥",
       disable_web_preview=True,
   )
-
-
-def enviar_anuncio_portal_app():
-  markup = InlineKeyboardMarkup()
-  markup.add(
-      InlineKeyboardButton(
-          "🌐 ENTRAR AL PORTAL • RESULTADOS Y DATOS", url=ENLACE_PORTAL_APP
-      )
-  )
-  enviar_telegram_con_botones(TEXTO_PROMO_PORTAL, markup.to_dict())
 
 
 def enviar_anuncio_publicitario():
@@ -2195,12 +2169,6 @@ def iniciar_scheduler():
   scheduler.add_job(enviar_saludo_matutino, "cron", hour=7, minute=0)
   scheduler.add_job(enviar_tasa_dolar, "cron", hour=6, minute=30)
   scheduler.add_job(enviar_tasa_dolar, "cron", hour=18, minute=30)
-
-  # 4 horarios diarios de publicidad para tu Portal Web App
-  scheduler.add_job(enviar_anuncio_portal_app, "cron", hour=7, minute=45)
-  scheduler.add_job(enviar_anuncio_portal_app, "cron", hour=12, minute=30)
-  scheduler.add_job(enviar_anuncio_portal_app, "cron", hour=17, minute=30)
-  scheduler.add_job(enviar_anuncio_portal_app, "cron", hour=21, minute=9)
 
   scheduler.add_job(enviar_anuncio_publicitario, "cron", hour=7, minute=0)
   scheduler.add_job(enviar_anuncio_publicitario, "cron", hour=15, minute=0)
