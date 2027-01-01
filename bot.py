@@ -129,8 +129,9 @@ ANIMALITOS_DICT = {
 
 
 def inicializar_db():
-  """Inicializa la base de datos SQLite persistente para control de duplicados."""
+  """Inicializa la base de datos SQLite persistente y borra días anteriores al arrancar."""
   try:
+    hoy_str = datetime.now().strftime("%Y-%m-%d")
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
     cursor.execute("""
@@ -144,9 +145,10 @@ def inicializar_db():
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
+    cursor.execute("DELETE FROM sent_results WHERE fecha != ?", (hoy_str,))
     conn.commit()
     conn.close()
-    logging.info("🗄️ Base de datos SQLite inicializada correctamente.")
+    logging.info("🗄️ Base de datos SQLite inicializada y limpia para hoy.")
   except Exception as e:
     logging.error(f"❌ Error inicializando base de datos SQLite: {e}")
 
@@ -200,7 +202,7 @@ def verificar_y_registrar_resultado(
 
 
 def es_hora_actual_valida(hora_sorteo_str, tolerancia_minutos=40):
-  """Solo publica sorteos recientes (máximo 40 min de diferencia) para evitar reenviar sorteos viejos."""
+  """Solo permite sorteos recientes (máximo 40 min de diferencia) para evitar guardar o reenviar horas viejas o futuras."""
   try:
     ahora = datetime.now()
     hora_limpia = _normalizar_hora_clave(hora_sorteo_str)
@@ -817,6 +819,53 @@ def normalizar_nombre(texto):
   return re.sub(r"[^A-Z0-9]", "", texto.upper())
 
 
+def obtener_tema_pizarra():
+  """Cambia automáticamente los emojis decorativos según la temporada o fecha festiva."""
+  ahora = datetime.now()
+  mes = ahora.month
+  dia = ahora.day
+
+  # Navidad (1 al 26 de diciembre)
+  if mes == 12 and 1 <= dia <= 26:
+    return {
+        "titulo": "🎄🎁AGENCIA HAROLD JOSÉ🎁🎄",
+        "sub": "❄️ SEGURIDAD Y CONFIANZA ❄️",
+        "slogan": "✨🎅 Más de 6 años brindando confianza y seguridad 🎅✨",
+        "barra": "🎄⛄🎁🎄⛄🎁🎄⛄🎁🎄⛄",
+        "separador": "❄️🍬❄️🍬❄️🍬❄️🍬❄️🍬❄️",
+        "cierre": "🎄🎁🎅 MUCHA SUERTE EN SUS JUGADAS Y ¡FELIZ NAVIDAD! 🎅🎁🎄",
+    }
+  # Fin de Año y Año Nuevo (27 dic al 2 ene)
+  if (mes == 12 and dia >= 27) or (mes == 1 and dia <= 2):
+    return {
+        "titulo": "🎆🥂AGENCIA HAROLD JOSÉ🥂🎆",
+        "sub": "✨ SEGURIDAD Y CONFIANZA ✨",
+        "slogan": "🎊 Más de 6 años brindando confianza y seguridad 🎊",
+        "barra": "🎆🎉🎲🎰🎆🎉🎲🎰🎆🎉",
+        "separador": "🎲🎰🎲🎰🎲🎰🎲🎰🎲🎰🎲",
+        "cierre": "🎆🥂 ¡MUCHA SUERTE EN SUS JUGADAS Y PRÓSPERO AÑO NUEVO! 🥂🎆",
+    }
+  # Carnaval (febrero)
+  if mes == 2:
+    return {
+        "titulo": "🎭🎉AGENCIA HAROLD JOSÉ🎉🎭",
+        "sub": "🎲 SEGURIDAD Y CONFIANZA 🎲",
+        "slogan": "🎊 Más de 6 años brindando confianza y seguridad 🎊",
+        "barra": "🎭🎉🎲🎰🎭🎉🎲🎰🎭🎉",
+        "separador": "🎲🎰🎲🎰🎲🎰🎲🎰🎲🎰🎲",
+        "cierre": "🎭🍀 ¡MUCHA SUERTE EN SUS JUGADAS! 🍀🎭",
+    }
+  # Resto del año: Temporada Loterías
+  return {
+      "titulo": "🎲🎰AGENCIA HAROLD JOSÉ🎰🎲",
+      "sub": "🔥 SEGURIDAD Y CONFIANZA 🔥",
+      "slogan": "🍀 Más de 6 años brindando confianza y seguridad 🍀",
+      "barra": "🎲🎰🎲🎰🎲🎰🎲🎰🎲🎰",
+      "separador": "🎲🎰🎲🎰🎲🎰🎲🎰🎲🎰🎲",
+      "cierre": "🎲🎰🍀 ¡MUCHA SUERTE EN SUS JUGADAS! 🍀🎰🎲",
+  }
+
+
 def enviar_telegram(mensaje, disable_web_preview=True):
   url = f"{TG_API_BASE}/bot{TOKEN}/sendMessage"
   payload = {
@@ -845,7 +894,8 @@ def enviar_telegram(mensaje, disable_web_preview=True):
 def enviar_telegram_texto_plano(mensaje, disable_web_preview=True):
   """Envía texto sin parse_mode y divide automáticamente si excede el límite de 4096 caracteres."""
   url = f"{TG_API_BASE}/bot{TOKEN}/sendMessage"
-  separador = "❄️🍬❄️🍬❄️🍬❄️🍬❄️🍬❄️"
+  tema = obtener_tema_pizarra()
+  separador = tema["separador"]
   partes = []
 
   if len(mensaje) <= 3850:
@@ -985,17 +1035,13 @@ def limpiar_memoria_diaria():
   ultima_hora_polla = None
   regalos_hoy = []
   try:
-    hoy_str = datetime.now().strftime("%Y-%m-%d")
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
-    # Borra todo lo de días anteriores y cualquier dato colado antes de las 7:20 AM
-    if datetime.now().hour < 7:
-      cursor.execute("DELETE FROM sent_results")
-    else:
-      cursor.execute("DELETE FROM sent_results WHERE fecha != ?", (hoy_str,))
+    # Limpia COMPLETAMENTE SQLite para arrancar cada nuevo día en 0
+    cursor.execute("DELETE FROM sent_results")
     conn.commit()
     conn.close()
-    logging.info("🗄️ Base de datos SQLite limpiada para el nuevo día.")
+    logging.info("🗄️ Base de datos SQLite limpiada completamente (en 0) para el nuevo día.")
   except Exception as e:
     logging.error(f"❌ Error limpiando SQLite: {e}")
   guardar_estado_disco()
@@ -1844,16 +1890,17 @@ def generar_pizarra_consolidada():
   except Exception as e:
     logging.warning(f"⚠️ Nota leyendo resultados para pizarra: {e}")
 
+  tema = obtener_tema_pizarra()
   lineas = [
-      "🎄🎁AGENCIA HAROLD JOSÉ🎁🎄",
-      "❄️ SEGURIDAD Y CONFIANZA ❄️",
+      tema["titulo"],
+      tema["sub"],
       "⭐ RESULTADOS OFICIALES ⭐",
       "📲 ¡JUEGA AQUÍ! 👇👇",
       "💬 WHATSAPP: 04124489363",
       "📢 CANAL DE RESULTADOS:",
       "https://t.me/resultadosagharoldjose",
-      "✨🎅 Más de 6 años brindando confianza y seguridad 🎅✨",
-      "🎄⛄🎁🎄⛄🎁🎄⛄🎁🎄⛄",
+      tema["slogan"],
+      tema["barra"],
   ]
 
   for idx_bloque, (titulo_bloque, _, filas_bloque) in enumerate(
@@ -1895,9 +1942,9 @@ def generar_pizarra_consolidada():
         lineas.append(f"⏰{hora_corta}:.")
 
     if idx_bloque < len(BLOQUES_PIZARRA) - 1:
-      lineas.append("❄️🍬❄️🍬❄️🍬❄️🍬❄️🍬❄️")
+      lineas.append(tema["separador"])
 
-  lineas.append("🎄🎁🎅 MUCHA SUERTE EN SUS JUGADAS Y ¡FELIZ NAVIDAD! 🎅🎁🎄")
+  lineas.append(tema["cierre"])
   return "\n".join(lineas)
 
 
@@ -1914,6 +1961,12 @@ def _publicar_sorteo_si_corresponde(
     fecha_actual_str, agencia_nombre, nombre_loteria, hora, resultado_final
 ):
   global regalos_hoy
+
+  # 1. PRIMERO validar la hora: jamás guardar ni enviar sorteos futuros o viejos
+  if not es_hora_actual_valida(hora, tolerancia_minutos=40):
+    return False
+
+  # 2. LUEGO registrar en SQLite para evitar duplicados del mismo día
   es_nuevo = verificar_y_registrar_resultado(
       fecha_actual_str,
       agencia_nombre,
@@ -1923,9 +1976,6 @@ def _publicar_sorteo_si_corresponde(
   )
 
   if not es_nuevo:
-    return False
-
-  if not es_hora_actual_valida(hora, tolerancia_minutos=40):
     return False
 
   markup_wa = InlineKeyboardMarkup()
